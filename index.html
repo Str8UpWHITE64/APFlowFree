@@ -421,25 +421,25 @@
 const PIPE_COLORS = {'1':'#ef4444','2':'#22c55e','3':'#3b82f6','4':'#eab308','5':'#f97316','6':'#a855f7','7':'#ec4899','8':'#06b6d4','9':'#d946ef','a':'#9e792e','b':'#2e9e8b','c':'#8b9e2e','d':'#ad4e1f','e':'#2e829e','f':'#d6a371','g':'#be3759','h':'#1f57ff','i':'#25d0c2','j':'#47b3ff','k':'#bd0fae'};
 const THEMES = {
   'dark-blue': {
-    gridLine:'#2e3444', pipeShadow:'#111826', circleStroke:'#222733', canvasBg:'#0f1320', wall:'#9aa3b8', hole:'#080b14',
+    gridLine:'#2e3444', pipeShadow:'#111826', circleStroke:'#222733', canvasBg:'#0f1320', wall:'#7f8aa6', hole:'#070910',
     colorMapping:PIPE_COLORS,
     confettiColors:['#ef4444','#22c55e','#3b82f6','#eab308','#f97316','#a855f7','#ec4899','#14b8a6'],
     logColors:{ progression:'#AF99EF', useful:'#6D8BE8', trap:'#FA8072', filler:'#00EEEE', selfPlayer:'#EE00EE', otherPlayer:'#FAFAD2', location:'#00FF7F' }
   },
   'oled': {
-    gridLine:'#1a1a1a', pipeShadow:'#000000', circleStroke:'#1a1a1a', canvasBg:'#000000', wall:'#8a8a8a', hole:'#0d0d0d',
+    gridLine:'#1a1a1a', pipeShadow:'#000000', circleStroke:'#1a1a1a', canvasBg:'#000000', wall:'#6e6e6e', hole:'#000000',
     colorMapping:PIPE_COLORS,
     confettiColors:['#ef4444','#22c55e','#3b82f6','#eab308','#f97316','#a855f7','#ec4899','#14b8a6'],
     logColors:{ progression:'#c4b0ff', useful:'#8aa4ff', trap:'#ff9090', filler:'#33ffff', selfPlayer:'#ff33ff', otherPlayer:'#fffff0', location:'#33ff88' }
   },
   'light': {
-    gridLine:'#c5c0b8', pipeShadow:'#d0ccc4', circleStroke:'#b0a898', canvasBg:'#f5f2ed', wall:'#5c5446', hole:'#e2ddd4',
+    gridLine:'#c5c0b8', pipeShadow:'#d0ccc4', circleStroke:'#b0a898', canvasBg:'#f5f2ed', wall:'#857a68', hole:'#dcd6cb',
     colorMapping:PIPE_COLORS,
     confettiColors:['#ef4444','#22c55e','#3b82f6','#eab308','#f97316','#a855f7','#ec4899','#14b8a6'],
     logColors:{ progression:'#7c3aed', useful:'#2563eb', trap:'#dc2626', filler:'#0891b2', selfPlayer:'#c026d3', otherPlayer:'#92400e', location:'#15803d' }
   },
   'white': {
-    gridLine:'#d4d4d4', pipeShadow:'#e0e0e0', circleStroke:'#c0c0c0', canvasBg:'#ffffff', wall:'#4a4a4a', hole:'#ececec',
+    gridLine:'#d4d4d4', pipeShadow:'#e0e0e0', circleStroke:'#c0c0c0', canvasBg:'#ffffff', wall:'#8c8c8c', hole:'#e9e9e9',
     colorMapping:PIPE_COLORS,
     confettiColors:['#ef4444','#22c55e','#3b82f6','#eab308','#f97316','#a855f7','#ec4899','#14b8a6'],
     logColors:{ progression:'#7c3aed', useful:'#1d4ed8', trap:'#b91c1c', filler:'#0e7490', selfPlayer:'#a21caf', otherPlayer:'#78350f', location:'#166534' }
@@ -2097,7 +2097,7 @@ function generate_puzzle(opts, _depth){
 
 // Variant boards: a classic board, reshaped. Flags combine with '+' (e.g. 'holes+walls').
 // They draw from their own RNG so the classic stream, and every classic board, stays untouched.
-//   rect:  portrait board, same pair count, roughly the same area.
+//   rect:  landscape board, same pair count, roughly the same area.
 //   holes: build with extra pairs, then turn whole pipes into holes. The rest of the solution
 //          still fills the board, so it stays solvable and the helpers keep working.
 //   walls: walls only on edges between two different colours of the solution, so they never
@@ -2109,16 +2109,9 @@ function generate_variant(opts){
   const vr=mulberry32(hashStringToSeed('variant|'+opts.variant+'|'+seedInt));
   const basePairs=flags.has('holes') ? Math.min(20, pairs+1) : pairs;
   const base={ seed: opts.seed, pairs: basePairs };
-  // Built landscape (the generator is much faster wide than tall), then turned to portrait.
-  const rect=flags.has('rect') && basePairs>=3;
-  if(rect){ const side=basePairs+2, d=Math.max(1, Math.round(side*0.2)); base.w=side+d; base.h=side-d; }
+  // Landscape: fits desktop screens, and the generator is much faster wide than tall.
+  if(flags.has('rect') && basePairs>=3){ const side=basePairs+2, d=Math.max(1, Math.round(side*0.2)); base.w=side+d; base.h=side-d; }
   const p=generate_puzzle(base);
-  if(rect){
-    const tr=m=>m[0].map((_,x)=>m.map(r=>r[x]));
-    p.grid=tr(p.grid); p.solution=tr(p.solution);
-    for(const c in p.start_points) p.start_points[c]=p.start_points[c].map(q=>[q[1],q[0]]);
-    const t=p.rows; p.rows=p.cols; p.cols=t;
-  }
   const rows=p.rows, cols=p.cols;
   let sol=p.solution.map(r=>r.slice());
   if(flags.has('holes')){
@@ -2367,6 +2360,9 @@ function getColorMapping(){
 }
 // Canvas + state
 let CELL=56; const BOARD_PAD=8;
+// A rectangular board turns 90 degrees when that gives bigger cells (a wide board on a portrait
+// phone). Only the view turns; paths and co-op stay in board coordinates.
+let VIEW_ROT = false;
 const canvas=document.getElementById('board'); const ctx=canvas.getContext('2d');
 const confettiCanvas=document.getElementById('confetti'); const cctx=confettiCanvas.getContext('2d');
 function syncConfettiPosition(){
@@ -2410,6 +2406,8 @@ function drawGrid(){
   const cmap = getColorMapping();
   const fog = Date.now() < FOG_UNTIL;
   ctx.clearRect(-BOARD_PAD,-BOARD_PAD,canvas.width,canvas.height);
+  ctx.save();
+  if (VIEW_ROT){ ctx.translate(rows*CELL, 0); ctx.rotate(Math.PI/2); }   // board (x, y) -> screen (rows*CELL - y, x)
   ctx.lineWidth=2;
   ctx.save(); ctx.globalAlpha = fog ? 0.10 : 1;
   for(let y=0;y<rows;y++){
@@ -2459,20 +2457,34 @@ function drawGrid(){
     }
   }
   ctx.restore();
+  ctx.restore();
 }
 
-// Holes and walls are part of the board's shape, so Fog leaves them visible.
+// Holes and walls are part of the board's shape, so Fog leaves them visible. Classic boards skip this.
 function drawObstacles(){
-  const g = STATE.puzzle.grid, walls = STATE.puzzle.walls;
-  ctx.fillStyle = currentTheme.hole;
-  for (let y = 0; y < STATE.puzzle.rows; y++) for (let x = 0; x < STATE.puzzle.cols; x++)
-    if (g[y][x] === '#') ctx.fillRect(x*CELL + 2, y*CELL + 2, CELL - 4, CELL - 4);
-  if (!walls || !walls.length) return;
-  ctx.save(); ctx.strokeStyle = currentTheme.wall; ctx.lineWidth = Math.max(3, Math.round(CELL * 0.1)); ctx.lineCap = 'round';
+  const g = STATE.puzzle.grid, R = STATE.puzzle.rows, C = STATE.puzzle.cols, walls = STATE.puzzle.walls || [];
+  const hasHoles = g.some(r => r.includes('#'));
+  if (!hasHoles && !walls.length) return;
+  const open = (y, x) => y >= 0 && y < R && x >= 0 && x < C && g[y][x] !== '#';
+  // Whole cells in one fill, so neighbouring holes read as one shape with no seams.
+  ctx.fillStyle = currentTheme.hole; ctx.beginPath();
+  for (let y = 0; y < R; y++) for (let x = 0; x < C; x++) if (!open(y, x)) ctx.rect(x*CELL, y*CELL, CELL, CELL);
+  ctx.fill();
+  // The playable area's outline and the walls share one style and one stroke, so corners join.
+  ctx.save(); ctx.strokeStyle = currentTheme.wall; ctx.lineWidth = Math.max(3, Math.round(CELL * 0.12));
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
   ctx.beginPath();
+  const seg = (x1, y1, x2, y2) => { ctx.moveTo(x1*CELL, y1*CELL); ctx.lineTo(x2*CELL, y2*CELL); };
+  for (let y = 0; y < R; y++) for (let x = 0; x < C; x++){
+    if (!open(y, x)) continue;
+    if (!open(y-1, x)) seg(x, y, x+1, y);
+    if (!open(y+1, x)) seg(x, y+1, x+1, y+1);
+    if (!open(y, x-1)) seg(x, y, x, y+1);
+    if (!open(y, x+1)) seg(x+1, y, x+1, y+1);
+  }
   for (const [y1, x1, y2, x2] of walls){
-    if (y1 === y2){ ctx.moveTo(x2*CELL, y1*CELL); ctx.lineTo(x2*CELL, (y1+1)*CELL); }   // between left/right cells
-    else { ctx.moveTo(x1*CELL, y2*CELL); ctx.lineTo((x1+1)*CELL, y2*CELL); }           // between top/bottom cells
+    if (y1 === y2) seg(x2, y1, x2, y1+1);   // between left/right cells
+    else seg(x1, y2, x1+1, y2);             // between top/bottom cells
   }
   ctx.stroke(); ctx.restore();
 }
@@ -2487,7 +2499,8 @@ function drawEndpointLabel(color, cx, cy){
   ctx.fillStyle = lum > 150 ? '#111' : '#fff';
   ctx.font = `700 ${Math.max(10, Math.round(CELL * (n > 9 ? 0.32 : 0.38)))}px system-ui, -apple-system, sans-serif`;
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillText(String(n), cx, cy + 1);
+  if (!VIEW_ROT){ ctx.fillText(String(n), cx, cy + 1); return; }
+  ctx.save(); ctx.translate(cx, cy); ctx.rotate(-Math.PI/2); ctx.fillText(String(n), 0, 1); ctx.restore();
 }
 
 function resizeCanvas(rows, cols){
@@ -2532,12 +2545,14 @@ function recomputeCell(){
     availH = Math.max(180, window.innerHeight - headerH - 24 - 2*12);
   }
 
-  // Fit both sides; rectangular boards would otherwise overflow along their long side.
-  const cellByBox = Math.floor(Math.min((availW - 2*BOARD_PAD) / cols, (availH - 2*BOARD_PAD) / rows));
+  // Fit both sides, and turn a rectangular board when that gives bigger cells. Squares never turn.
+  const fit = (r, c) => Math.floor(Math.min((availW - 2*BOARD_PAD) / c, (availH - 2*BOARD_PAD) / r));
+  const cellByBox = Math.max(fit(rows, cols), fit(cols, rows));
+  VIEW_ROT = fit(cols, rows) > fit(rows, cols);
   // Bigger min so large boards stay readable (they scroll inside canvas-wrap if it ever overflows);
   // bigger max so small boards fill more of the space.
   CELL = Math.max(30, Math.min(128, cellByBox));
-  resizeCanvas(rows, cols);
+  if (VIEW_ROT) resizeCanvas(cols, rows); else resizeCanvas(rows, cols);
   drawGrid();
 }
 const ro = new ResizeObserver(()=> recomputeCell());
@@ -2562,9 +2577,9 @@ function isValidNextCell(y,x){
 }
 function getCellFromEvent(e) {
   const rect = canvas.getBoundingClientRect();
-  const col = Math.floor((e.clientX - rect.left - BOARD_PAD) / CELL); // the board is drawn BOARD_PAD in
-  const row = Math.floor((e.clientY - rect.top - BOARD_PAD) / CELL);
-  return { row, col };
+  const sx = e.clientX - rect.left - BOARD_PAD, sy = e.clientY - rect.top - BOARD_PAD; // the board is drawn BOARD_PAD in
+  if (VIEW_ROT) return { row: Math.floor((STATE.puzzle.rows * CELL - sx) / CELL), col: Math.floor(sy / CELL) };
+  return { row: Math.floor(sy / CELL), col: Math.floor(sx / CELL) };
 }
 
 function applySavedPathsToBoard(){
