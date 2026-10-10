@@ -3,6 +3,10 @@ from .Items import ITEMS, ITEMS_B, ITEMS_C, ITEMS_FILLER, ITEMS_TRAPS, ITEMS_USE
 from .Locations import MAIN_LEVEL_COMPLETION_DICT, SECONDARY_LEVEL_COMPLETION_DICT, INDIVIDUAL_STAGE_COMPLETION_DICT
 from .Options import APFlowFreeOptions
 from .Rules import apply_rules
+from .board_seed_list import BOARD_SEEDS as _BOARD_SEED_LIST
+from .stage_seeds import pick_stage_seeds
+
+BOARD_SEEDS = {int(k): v for k, v in _BOARD_SEED_LIST.items()}
 
 
 class APFlowFreeWorld(World):
@@ -144,13 +148,10 @@ class APFlowFreeWorld(World):
         # How many levels are unlocked from the start (clamped to the number of levels).
         starting_levels = min(self.options.starting_levels.value, num_levels)
 
-        # Generate a seed for each stage within each level. Uses the world's seeded RNG so the same
-        # multiworld seed always produces the same puzzles.
-        seeds = {}
-        for level in range(1, num_levels + 1):
-            level_name = f"Level {level}"
-            # Generate a list of random seeds for the given number of stages.
-            seeds[level_name] = [self.random.randint(100000000, 999999999) for _ in range(stages_per_level)]
+        # A seed for each stage within each level. Uses the world's seeded RNG so the same multiworld
+        # seed always produces the same puzzles. Small boards come from a deck of known-distinct boards.
+        seeds = pick_stage_seeds(self.random, num_levels, stages_per_level, min_pairs, max_pairs,
+                                 difficulty_curve, BOARD_SEEDS)
 
         # Format the slot data in the expected structure.
         slot_data = {
