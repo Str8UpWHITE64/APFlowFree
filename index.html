@@ -703,6 +703,7 @@ function locationNameByGame(id, gameName){
 
 // Build LEVEL_STATUS from slot_data counts
 function initLevelStatusFromSlotData() {
+  RECEIVED_VARIANT_ITEMS.clear();   // refilled from the items the server sends after connecting
   const n = Number(slot_data.number_of_levels || 0);
   const s = Number(slot_data.stages_per_level || 0);
 
@@ -793,6 +794,7 @@ function applyUnlockFromItemName(itemName){
     unlockStage(L, S);
     return true;
   }
+  if (Object.values(VARIANT_ITEMS).includes(itemName)){ RECEIVED_VARIANT_ITEMS.add(itemName); return true; }
   // ignore fillers/unknowns
   return false;
 }
@@ -892,8 +894,8 @@ function isLevelUnlocked(levelName) {
 function isStageUnlocked(levelName, stageIndex) {
   const L = LEVEL_STATUS[levelName];
   if (!L) return false;
-  // Stage is usable only if both the level AND that stage are unlocked
-  return L.locked === false && L.stages?.[stageIndex]?.locked === false;
+  // Stage is usable only if both the level AND that stage are unlocked, plus any variant item it needs
+  return L.locked === false && L.stages?.[stageIndex]?.locked === false && !missingVariantItems(levelName, stageIndex - 1).length;
 }
 
 function locIdByName(name){
@@ -1083,6 +1085,17 @@ function stageTipRow(id){
 
 function stageTipHTML(levelNum, stageIdx0, unlocked, done, collected){
   if (tryoutMode) return '<div class="tip-muted">Tryout mode — no rewards.</div>';
+  return stageVariantTip(levelNum, stageIdx0, done) + stageRewardTip(levelNum, stageIdx0, unlocked, done, collected);
+}
+// The stage's variant, and the unlock item it still needs if that's what keeps it locked.
+function stageVariantTip(levelNum, stageIdx0, done){
+  const v = stageVariant(`Level ${levelNum}`, stageIdx0); if (!v) return '';
+  const names = v.split('+').map(f => VARIANT_NAMES[f] || f).join(' + ');
+  const need = done ? [] : missingVariantItems(`Level ${levelNum}`, stageIdx0);
+  return `<div class="tip-muted">Variant: ${escapeHTML(names)}</div>`
+       + (need.length ? `<div class="tip-locked">Needs ${escapeHTML(need.join(' and '))}</div>` : '');
+}
+function stageRewardTip(levelNum, stageIdx0, unlocked, done, collected){
   if (!unlocked && !done) return '<div class="tip-locked">Locked</div>';
   const ids = locationsForStageReward(levelNum, stageIdx0);
   const rowHTML = ids.map(stageTipRow).filter(Boolean).join('');
@@ -1569,21 +1582,44 @@ function normVariant(v){
   if (f.has('hex')){ f.delete('rect'); f.delete('walls'); f.delete('warps'); }   // hex boards combine with holes only
   return VARIANT_FLAGS.filter(x => f.has(x)).join('+');
 }
+// Variants change how hard a board of a given size feels, so their pair count shifts a little.
+// Combos add up. Classic boards are never shifted.
+const VARIANT_PAIR_OFFSET = { walls: 1, hex: -1, warps: -1, bridges: -1 };
+function variantPairs(pairs, variant){
+  let p = pairs;
+  for (const f of String(variant || '').split('+')) p += VARIANT_PAIR_OFFSET[f] || 0;
+  return Math.max(2, Math.min(20, p));
+}
+const VARIANT_NAMES = { hex: 'Hexes', holes: 'Holes', rect: 'Rectangular', walls: 'Walls', warps: 'Warps', bridges: 'Bridges' };
+const VARIANT_ITEMS = { hex: 'Hex Boards', holes: 'Hole Boards', rect: 'Rectangular Boards', walls: 'Wall Boards', warps: 'Warp Boards', bridges: 'Bridge Boards' };
+const RECEIVED_VARIANT_ITEMS = new Set();
+// A stage's variant from slot data: a table of variant strings plus per-stage indices
+// (variant_table), or plain per-stage strings. No variants field means classic.
+function stageVariant(levelName, stageIndex){
+  const vs = (slot_data && slot_data.variants) || {};
+  const v = Array.isArray(vs[levelName]) ? vs[levelName][stageIndex] : '';
+  if (Array.isArray(slot_data.variant_table) && typeof v === 'number') return normVariant(slot_data.variant_table[v]);
+  return normVariant(v);
+}
+// Unlock items this stage still needs (Variant Unlock Items), as item names.
+function missingVariantItems(levelName, stageIndex){
+  if (!slot_data || !slot_data.variant_items) return [];
+  const v = stageVariant(levelName, stageIndex); if (!v) return [];
+  return v.split('+').map(f => VARIANT_ITEMS[f]).filter(n => n && !RECEIVED_VARIANT_ITEMS.has(n));
+}
 // Seed and size for a stage. Shared with the prefetcher so a prefetched board is the one the player gets.
 function stageParams(levelName, stageIndex, levelIndex){
   const seeds = slot_data.seeds || {};
   let seed = '';
   if (Array.isArray(seeds[levelName]) && seeds[levelName][stageIndex] != null) seed = String(seeds[levelName][stageIndex]);
   if (!seed) seed = `${currentSlot}:${levelName}:${stageIndex}`;
-  const pairs = Math.max(2, Math.min(20, Number(getPairsForLevel(levelIndex) || 5)));
-  // Optional per-stage variants; slot data without them gets classic boards.
-  const vs = slot_data.variants || {};
-  const variant = normVariant(Array.isArray(vs[levelName]) ? vs[levelName][stageIndex] : '');
+  const variant = stageVariant(levelName, stageIndex);
+  const pairs = variantPairs(Math.max(2, Math.min(20, Number(getPairsForLevel(levelIndex) || 5))), variant);
   return { seed, pairs, variant };
 }
 function tryoutStageParams(levelName, stageIndex, levelIndex){
   const pairs = getPairsForLevel(levelIndex, { nLevels: TRYOUT_LEVELS, minP: TRYOUT_MIN_PAIRS, maxP: TRYOUT_MAX_PAIRS, curve: 'linear' });
-  return { seed: `tryout:${levelName}:${stageIndex}`, pairs: Math.max(2, Math.min(20, Number(pairs || 5))), variant: TRYOUT_VARIANT };
+  return { seed: `tryout:${levelName}:${stageIndex}`, pairs: variantPairs(Math.max(2, Math.min(20, Number(pairs || 5))), TRYOUT_VARIANT), variant: TRYOUT_VARIANT };
 }
 
 // ----- Background pre-generation -----
