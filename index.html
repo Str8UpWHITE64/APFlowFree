@@ -2781,38 +2781,55 @@ function drawObstacles(){
   ctx.stroke(); ctx.restore();
 }
 
-// Bridges, drawn over the pipes like Flow Free's: two guard rails across the cell, each flat with a
-// small arch in the middle. The down pipe is cut away between the rails, so it reads as passing
-// under; the across pipe runs unbroken between them.
+// Bridges, drawn over the pipes like Flow Free's: two guard rails across the cell, each flat with an
+// arch over the down lane, sized to the pipe. Each arch covers what lies just below its rail, with a
+// thin gap: the top arch domes over the across pipe, the bottom one over the down pipe coming up
+// from below. The down pipe above the bridge ends along the top arch, so it reads as ducking under.
 function drawBridges(cmap, pw, po){
   const lanes = Object.assign({}, STATE.paths);
   if (STATE.active && STATE.current.length > 1) lanes[STATE.active] = STATE.current;
-  const off = CELL * 0.2, aw = CELL * 0.17, ah = CELL * 0.13, rail = Math.max(2, CELL * 0.032);
+  const off = CELL * 0.2, rail = Math.max(2, CELL * 0.032);
+  const aw = po / 2 + CELL * 0.045, ah = CELL * 0.13, gap = rail * 0.75 + Math.max(1.5, CELL * 0.025);
   for (const k of STATE.bridgeSet){
     const [y, x] = k.split(',').map(Number), x0 = x*CELL, cx = x0 + CELL/2, cy = y*CELL + CELL/2;
-    let across = null, down = false;
+    const top = cy - off, bot = cy + off;
+    let across = null, down = null;
     for (const c in lanes){
       const pth = lanes[c], i = pth.findIndex(q => q[0] === y && q[1] === x);
       if (i < 0) continue;
-      if (laneAt(pth, i) === 'h') across = c; else down = true;
+      if (laneAt(pth, i) === 'h') across = c; else down = c;
     }
+    // Arch from left to right on the rail at ry, moved down by dy.
+    const arch = (ry, dy) => ctx.bezierCurveTo(cx - aw*0.45, ry - ah*1.35 + dy, cx + aw*0.45, ry - ah*1.35 + dy, cx + aw, ry + dy);
+    // Region under the arch at ry (moved down by dy), reaching down to yEnd.
+    const under = (ry, dy, yEnd) => { ctx.beginPath(); ctx.moveTo(cx - aw, ry + dy); arch(ry, dy); ctx.lineTo(cx + aw, yEnd); ctx.lineTo(cx - aw, yEnd); ctx.closePath(); };
+    const vpipe = c => { ctx.lineCap = 'butt';
+      for (const [lw, col] of [[po, currentTheme.pipeShadow], [pw, cmap[c] || '#fff']]){
+        ctx.lineWidth = lw; ctx.strokeStyle = col; ctx.beginPath(); ctx.moveTo(cx, y*CELL); ctx.lineTo(cx, y*CELL + CELL); ctx.stroke(); } };
     ctx.save();
-    if (down){ ctx.fillStyle = currentTheme.canvasBg; ctx.fillRect(cx - po/2 - 1, cy - off, po + 2, 2*off); }
+    if (down){
+      // Clear the down pipe from the top arch (lifted by the gap) to just past the bottom rail.
+      ctx.fillStyle = currentTheme.canvasBg; ctx.beginPath();
+      ctx.moveTo(cx - aw, top - gap); arch(top, -gap); ctx.lineTo(cx + aw, bot + gap); ctx.lineTo(cx - aw, bot + gap); ctx.closePath(); ctx.fill();
+    }
     if (across){
       ctx.lineCap = 'butt';
       for (const [lw, col] of [[po, currentTheme.pipeShadow], [pw, cmap[across] || '#fff']]){
         ctx.lineWidth = lw; ctx.strokeStyle = col; ctx.beginPath(); ctx.moveTo(x0, cy); ctx.lineTo(x0 + CELL, cy); ctx.stroke();
       }
+      // The across pipe fills the dome of the top arch.
+      ctx.save(); under(top, gap, cy); ctx.clip();
+      ctx.fillStyle = cmap[across] || '#fff'; ctx.fillRect(cx - pw/2, top - ah*1.5, pw, cy - top + ah*1.5); ctx.restore();
     }
+    // The down pipe comes up from below into the dome of the bottom arch, over the across pipe.
+    if (down){ ctx.save(); under(bot, gap, y*CELL + CELL); ctx.clip(); vpipe(down); ctx.restore(); }
     ctx.strokeStyle = currentTheme.rail; ctx.lineCap = 'butt'; ctx.lineJoin = 'round';
-    for (const ry of [cy - off, cy + off]){
+    for (const ry of [top, bot]){
       ctx.lineWidth = rail; ctx.beginPath();
       ctx.moveTo(x0, ry); ctx.lineTo(cx - aw, ry);
       ctx.moveTo(cx + aw, ry); ctx.lineTo(x0 + CELL, ry); ctx.stroke();
       ctx.lineWidth = rail * 1.5; ctx.beginPath();   // the arch is a touch heavier, as in the original
-      ctx.moveTo(cx - aw, ry);
-      ctx.bezierCurveTo(cx - aw*0.45, ry - ah*1.35, cx + aw*0.45, ry - ah*1.35, cx + aw, ry);
-      ctx.stroke();
+      ctx.moveTo(cx - aw, ry); arch(ry, 0); ctx.stroke();
     }
     ctx.restore();
   }
