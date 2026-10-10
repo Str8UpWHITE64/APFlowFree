@@ -320,6 +320,7 @@
         <label class="small"><input type="checkbox" value="holes"> Holes</label>
         <label class="small"><input type="checkbox" value="walls"> Walls</label>
         <label class="small"><input type="checkbox" value="rect"> Rectangular</label>
+        <label class="small"><input type="checkbox" value="hex"> Hexes</label>
       </div>
       <div class="levels" id="tryoutLevels"></div>
     </div>
@@ -1559,9 +1560,10 @@ function getPairsForLevel(levelIndex, cfg){
 }
 // Board variant flags, joined with '+' in a fixed order ('' = classic). The string seeds the
 // variant's RNG and keys the board cache, so the order must not change.
-const VARIANT_FLAGS = ['holes', 'rect', 'walls'];
+const VARIANT_FLAGS = ['hex', 'holes', 'rect', 'walls'];
 function normVariant(v){
   const f = new Set(String(v || '').toLowerCase().split(/[+,\s]+/));
+  if (f.has('hex')){ f.delete('rect'); f.delete('walls'); }   // hex boards combine with holes only
   return VARIANT_FLAGS.filter(x => f.has(x)).join('+');
 }
 // Seed and size for a stage. Shared with the prefetcher so a prefetched board is the one the player gets.
@@ -1939,10 +1941,14 @@ setTryoutVariant(TRYOUT_VARIANT);
 (function wireTryoutVariant(){
   const boxes = Array.from(document.querySelectorAll('#tryoutVariant input'));
   const flags = new Set(TRYOUT_VARIANT.split('+'));
+  // Hex boards take Holes only, so Walls and Rectangular grey out while Hexes is ticked.
+  const sync = ()=>{ const hex = boxes.some(x => x.value === 'hex' && x.checked);
+    for (const x of boxes) if (x.value === 'rect' || x.value === 'walls') x.disabled = hex; };
   for (const b of boxes){
     b.checked = flags.has(b.value);
-    b.addEventListener('change', ()=>{ setTryoutVariant(boxes.filter(x => x.checked).map(x => x.value).join('+')); renderTryoutMenu(); });
+    b.addEventListener('change', ()=>{ sync(); setTryoutVariant(boxes.filter(x => x.checked && !x.disabled).map(x => x.value).join('+')); renderTryoutMenu(); });
   }
+  sync();
 })();
 
 function renderTryoutMenu(){
@@ -2097,6 +2103,79 @@ function generate_puzzle(opts, _depth){
   return { grid: puzzle_grid, start_points: cleaned, rows: color_grid.h, cols: color_grid.w, seed: seedInt, solution }
 }
 
+// Pipes over any board shape, for layouts the classic generator can't build. Every cell starts as
+// its own pipe. A local search then joins pipes end to end, threads one between two neighbouring
+// cells of another, or, when nothing joins, lets a pipe end take over part of a neighbour to
+// reshape things. It stops once `pairs` pipes remain, none under 3 cells. A pipe never touches
+// itself between cells minGap or more steps apart, so the stored solution passes strict mode.
+function hex_neighbours(r,c){ return (r&1) ? [[r,c+1],[r+1,c+1],[r+1,c],[r,c-1],[r-1,c],[r-1,c+1]] : [[r,c+1],[r+1,c],[r+1,c-1],[r,c-1],[r-1,c-1],[r-1,c]]; }
+function generate_graph(o){
+  const R=o.rows, C=o.cols, n=R*C, rand=o.rand, minGap=o.minGap;
+  const adj=[];
+  for(let r=0;r<R;r++) for(let c=0;c<C;c++) adj.push(hex_neighbours(r,c).filter(q=>q[0]>=0&&q[0]<R&&q[1]>=0&&q[1]<C).map(q=>q[0]*C+q[1]));
+  const adjSet=adj.map(a=>new Set(a));
+  const pick=a=>a[Math.floor(rand()*a.length)];
+  const shuffle=a=>{ for(let i=a.length-1;i>0;i--){ const j=Math.floor(rand()*(i+1)); const t=a[i]; a[i]=a[j]; a[j]=t } return a };
+  const valid=p=>{ const at=new Map(); p.forEach((v,i)=>at.set(v,i));
+    for(let i=0;i<p.length;i++) for(const w of adj[p[i]]){ const j=at.get(w); if(j!==undefined && Math.abs(j-i)>=minGap) return false }
+    return true };
+  for(let attempt=0; attempt<40; attempt++){
+    const target=Math.min(n, o.pairs+Math.floor(attempt/10));   // relax only after repeated failures
+    const paths=new Map(), owner=new Int32Array(n);
+    let nextId=0;
+    const put=p=>{ paths.set(nextId,p); for(const v of p) owner[v]=nextId; return nextId++ };
+    for(let i=0;i<n;i++) put([i]);
+    for(let iter=0; iter<60*n; iter++){
+      let short=false; for(const p of paths.values()) if(p.length<3){ short=true; break }
+      if(paths.size<=target && !short) break;
+      // Joining moves for one pipe, shortest pipes more likely.
+      const ids=Array.from(paths.keys());
+      let S=pick(ids); const S2=pick(ids); if(paths.get(S2).length<paths.get(S).length) S=S2;
+      const s=paths.get(S), joins=[], reshapes=[];
+      for(const sOr of (s.length>1 ? [s, s.slice().reverse()] : [s])){
+        const head=sOr[0], tail=sOr[sOr.length-1];
+        for(const v of adj[tail]){
+          const T=owner[v]; if(T===S) continue;
+          const t=paths.get(T), i=t.indexOf(v);
+          if(i===0) joins.push([T, [sOr.concat(t)]]);
+          else if(i===t.length-1) joins.push([T, [sOr.concat(t.slice().reverse())]]);
+          else {
+            if(adjSet[t[i-1]].has(head)) joins.push([T, [t.slice(0,i).concat(sOr, t.slice(i))]]);
+            // Reshape: s takes t's cells from v to one end; the rest of t stays a pipe.
+            reshapes.push([T, [sOr.concat(t.slice(0,i+1).reverse()), t.slice(i+1)]]);
+            reshapes.push([T, [sOr.concat(t.slice(i)), t.slice(0,i)]]);
+          }
+        }
+      }
+      const tryMoves=list=>{ shuffle(list);
+        for(const [T, ps] of list){ if(!ps.every(valid)) continue;
+          paths.delete(S); paths.delete(T); for(const p of ps) put(p); return true }
+        return false };
+      // Over target: join. At target, a short pipe grows by reshaping first so the count holds.
+      if(paths.size>target){ if(!tryMoves(joins)) tryMoves(reshapes); }
+      else if(!tryMoves(reshapes) && s.length<3) tryMoves(joins);
+    }
+    let ok=paths.size<=target; for(const p of paths.values()) if(p.length<3) ok=false;
+    if(!ok) continue;
+    const list=Array.from(paths.values());
+    list.sort((a,b)=>Math.min(...a)-Math.min(...b));
+    const grid=[], solution=[];
+    for(let r=0;r<R;r++){ grid.push(new Array(C).fill('.')); solution.push(new Array(C).fill(null)); }
+    const start_points={}, out={};
+    list.forEach((p,k)=>{ const L=LETTERS[k];
+      const cells=p.map(v=>[Math.floor(v/C), v%C]);
+      for(const [r,c] of cells) solution[r][c]=L;
+      const a=cells[0], b=cells[cells.length-1];
+      grid[a[0]][a[1]]=L; grid[b[0]][b[1]]=L;
+      start_points[L]=[a,b]; out[L]=cells; });
+    return { grid, start_points, rows:R, cols:C, solution, paths:out, shape:o.shape };
+  }
+  throw new Error('generate_graph: no board for these settings');
+}
+// Strict mode on hex boards: a pipe may not touch itself between cells this many steps apart.
+// 3 allows sharp turns but not a pipe running alongside itself. Must match HEX_STRICT_GAP.
+const HEX_MIN_GAP=3;
+
 // Variant boards: a classic board, reshaped. Flags combine with '+' (e.g. 'holes+walls').
 // They draw from their own RNG so the classic stream, and every classic board, stays untouched.
 //   rect:  landscape board, same pair count, roughly the same area.
@@ -2104,6 +2183,7 @@ function generate_puzzle(opts, _depth){
 //          still fills the board, so it stays solvable and the helpers keep working.
 //   walls: walls only on edges between two different colours of the solution, so they never
 //          block it (and never sit between two cells of one pipe, so strict mode is unaffected).
+//   hex:   hex cells from generate_graph instead of a classic board. Combines with holes only.
 function generate_variant(opts){
   const flags=new Set(String(opts.variant).split('+'));
   const pairs=Math.max(2, Math.min(20, Number(opts.pairs)||5));
@@ -2113,7 +2193,10 @@ function generate_variant(opts){
   const base={ seed: opts.seed, pairs: basePairs };
   // Landscape: fits desktop screens, and the generator is much faster wide than tall.
   if(flags.has('rect') && basePairs>=3){ const side=basePairs+2, d=Math.max(1, Math.round(side*0.2)); base.w=side+d; base.h=side-d; }
-  const p=generate_puzzle(base);
+  const hex=flags.has('hex');
+  const p=hex ? generate_graph({ shape:'hex', rows:basePairs+2, cols:basePairs+2, pairs:basePairs, rand:vr, minGap:HEX_MIN_GAP })
+              : generate_puzzle(base);
+  if(hex) p.seed=seedInt;
   const rows=p.rows, cols=p.cols;
   let sol=p.solution.map(r=>r.slice());
   if(flags.has('holes')){
@@ -2135,9 +2218,10 @@ function generate_variant(opts){
       else if(g==='.') row.push('.');
       else { const c=sol[y][x]; row.push(c); (sp[c]=sp[c]||[]).push([y,x]); } } grid.push(row); }
     p.grid=grid; p.start_points=sp;
+    if(p.paths){ const np={}; for(const c in p.paths) if(!gone.has(c)) np[relabel.get(c)]=p.paths[c]; p.paths=np; }
   }
   p.solution=sol;
-  if(flags.has('walls')){
+  if(flags.has('walls') && !hex){
     // Short straight segments along grid lines, up to about one wall per eight cells.
     const ok=(y1,x1,y2,x2)=> y2<rows && x2<cols && sol[y1][x1]!==null && sol[y2][x2]!==null && sol[y1][x1]!==sol[y2][x2];
     const cand=[];
@@ -2383,9 +2467,38 @@ let STATE={ puzzle:null, paths:{}, gridState:[], active:null, current:[], hasRea
 function inBounds(r,c){ return !!(STATE.puzzle && r>=0 && r<STATE.puzzle.rows && c>=0 && c<STATE.puzzle.cols) }
 // Variant boards: '#' cells are holes, and walls block the edge between two cells.
 function wallKey(y1,x1,y2,x2){ return (y1<y2 || (y1===y2 && x1<x2)) ? `${y1},${x1},${y2},${x2}` : `${y2},${x2},${y1},${x1}`; }
+// Board shapes: 'square' (classic) or 'hex' (pointy-top cells, odd rows shifted right half a cell).
+// Both keep [row, col] cells, so paths, saves and co-op are the same for every shape.
+function isHexBoard(){ return !!(STATE.puzzle && STATE.puzzle.shape === 'hex'); }
+// Neighbouring cells (may be off the board). Hex order is E, SE, SW, W, NW, NE, matching hexCorner edges.
+function neighbours(r,c){
+  if (!isHexBoard()) return [[r-1,c],[r+1,c],[r,c-1],[r,c+1]];
+  return (r & 1) ? [[r,c+1],[r+1,c+1],[r+1,c],[r,c-1],[r-1,c],[r-1,c+1]]
+                 : [[r,c+1],[r+1,c],[r+1,c-1],[r,c-1],[r-1,c-1],[r-1,c]];
+}
+function touching(y1,x1,y2,x2){
+  if (!isHexBoard()) return Math.abs(y1-y2) + Math.abs(x1-x2) === 1;
+  return neighbours(y1,x1).some(q => q[0] === y2 && q[1] === x2);
+}
+// Strict mode: a pipe may not touch itself between cells this many steps apart along it. On hex
+// boards a sharp turn touches the cell two steps back, which is allowed. Must match HEX_MIN_GAP.
+const HEX_STRICT_GAP = 3;
+function strictGap(){ return isHexBoard() ? HEX_STRICT_GAP : 2; }
+const SQRT3 = Math.sqrt(3);
+// Hex geometry: CELL is a cell's width, s its corner radius.
+function hexCenter(r,c){ const s = CELL / SQRT3; return [CELL * (c + 0.5 * (r & 1)) + CELL / 2, 1.5 * s * r + s]; }
+function hexCorner(cx, cy, i){ const s = CELL / SQRT3, a = Math.PI / 180 * (60 * i - 30); return [cx + s * Math.cos(a), cy + s * Math.sin(a)]; }
+function hexCellAt(px, py){
+  const s = CELL / SQRT3, x = px - CELL / 2, y = py - s;
+  const q = (SQRT3 / 3 * x - y / 3) / s, r = (2 / 3 * y) / s, t = -q - r;
+  let rq = Math.round(q), rr = Math.round(r), rt = Math.round(t);
+  const dq = Math.abs(rq - q), dr = Math.abs(rr - r), dt = Math.abs(rt - t);
+  if (dq > dr && dq > dt) rq = -rr - rt; else if (dr > dt) rr = -rq - rt;
+  return { row: rr, col: rq + (rr - (rr & 1)) / 2 };
+}
 // Whether a pipe can go straight from one cell to the other. Every adjacency check goes through here.
 function canStep(y1,x1,y2,x2){
-  if (Math.abs(y1-y2) + Math.abs(x1-x2) !== 1 || !inBounds(y1,x1) || !inBounds(y2,x2)) return false;
+  if (!touching(y1,x1,y2,x2) || !inBounds(y1,x1) || !inBounds(y2,x2)) return false;
   const g = STATE.puzzle.grid; if (g[y1][x1] === '#' || g[y2][x2] === '#') return false;
   return !STATE.walls || !STATE.walls.has(wallKey(y1,x1,y2,x2));
 }
@@ -2397,8 +2510,10 @@ function pipeWidth(){   return Math.max(3, Math.round(CELL * 0.21)); }
 function strokePath(path, width, style){
   if(path.length<2) return;
   ctx.lineWidth=width; ctx.strokeStyle=style; ctx.beginPath();
+  const hex = isHexBoard();
   for(let i=1;i<path.length;i++){
     const y1=path[i-1][0], x1=path[i-1][1], y2=path[i][0], x2=path[i][1];
+    if (hex){ const a=hexCenter(y1,x1), b=hexCenter(y2,x2); ctx.moveTo(a[0],a[1]); ctx.lineTo(b[0],b[1]); continue; }
     ctx.moveTo(x1*CELL+CELL/2, y1*CELL+CELL/2); ctx.lineTo(x2*CELL+CELL/2, y2*CELL+CELL/2);
   }
   ctx.stroke();
@@ -2414,11 +2529,13 @@ function drawGrid(){
   if (VIEW_ROT){ ctx.translate(rows*CELL, 0); ctx.rotate(Math.PI/2); }   // board (x, y) -> screen (rows*CELL - y, x)
   ctx.lineWidth=2;
   ctx.save(); ctx.globalAlpha = fog ? 0.10 : 1;
+  const hex = isHexBoard();
   for(let y=0;y<rows;y++){
     for(let x=0;x<cols;x++){
       if (STATE.puzzle.grid[y][x] === '#') continue;
-      const x1=x*CELL, y1=y*CELL;
       ctx.strokeStyle=currentTheme.gridLine;
+      if (hex){ hexPath(y, x); ctx.stroke(); continue; }
+      const x1=x*CELL, y1=y*CELL;
       ctx.strokeRect(x1+.5,y1+.5,CELL-1,CELL-1);
     }
   }
@@ -2454,9 +2571,10 @@ function drawGrid(){
       if(cell!=='.' && cell!=='#'){
         const color=cmap[cell]||'#ddd';
         const x1=x*CELL, y1=y*CELL;
+        const cx = hex ? hexCenter(y, x)[0] : x1+CELL/2, cy = hex ? hexCenter(y, x)[1] : y1+CELL/2;
         ctx.fillStyle=color; ctx.strokeStyle=currentTheme.circleStroke; ctx.lineWidth=1.5;
-        ctx.beginPath(); ctx.arc(x1+CELL/2, y1+CELL/2, CELL/2-6, 0, Math.PI*2); ctx.fill(); ctx.stroke();
-        if (showLabels) drawEndpointLabel(color, x1+CELL/2, y1+CELL/2);
+        ctx.beginPath(); ctx.arc(cx, cy, CELL/2-6, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+        if (showLabels) drawEndpointLabel(color, cx, cy);
       }
     }
   }
@@ -2468,8 +2586,9 @@ function drawGrid(){
 function drawObstacles(){
   const g = STATE.puzzle.grid, R = STATE.puzzle.rows, C = STATE.puzzle.cols, walls = STATE.puzzle.walls || [];
   const hasHoles = g.some(r => r.includes('#'));
-  if (!hasHoles && !walls.length) return;
   const open = (y, x) => y >= 0 && y < R && x >= 0 && x < C && g[y][x] !== '#';
+  if (isHexBoard()){ drawHexBarriers(open); return; }
+  if (!hasHoles && !walls.length) return;
   // Whole cells in one fill, so neighbouring holes read as one shape with no seams.
   ctx.fillStyle = currentTheme.hole; ctx.beginPath();
   for (let y = 0; y < R; y++) for (let x = 0; x < C; x++) if (!open(y, x)) ctx.rect(x*CELL, y*CELL, CELL, CELL);
@@ -2489,6 +2608,30 @@ function drawObstacles(){
   for (const [y1, x1, y2, x2] of walls){
     if (y1 === y2) seg(x2, y1, x2, y1+1);   // between left/right cells
     else seg(x1, y2, x1+1, y2);             // between top/bottom cells
+  }
+  ctx.stroke(); ctx.restore();
+}
+
+function hexPath(r, c){
+  const [cx, cy] = hexCenter(r, c); ctx.beginPath();
+  for (let i = 0; i < 6; i++){ const p = hexCorner(cx, cy, i); if (i) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); }
+  ctx.closePath();
+}
+// Hex boards always draw their outline (their edge is jagged), plus hole fills, in the barrier style.
+function drawHexBarriers(open){
+  const R = STATE.puzzle.rows, C = STATE.puzzle.cols;
+  ctx.fillStyle = currentTheme.hole;
+  for (let y = 0; y < R; y++) for (let x = 0; x < C; x++) if (!open(y, x)){ hexPath(y, x); ctx.fill(); }
+  ctx.save(); ctx.strokeStyle = currentTheme.wall; ctx.lineWidth = Math.max(3, Math.round(CELL * 0.1));
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.beginPath();
+  for (let y = 0; y < R; y++) for (let x = 0; x < C; x++){
+    if (!open(y, x)) continue;
+    const [cx, cy] = hexCenter(y, x), nb = neighbours(y, x);
+    for (let k = 0; k < 6; k++){
+      if (open(nb[k][0], nb[k][1])) continue;
+      const a = hexCorner(cx, cy, k), b = hexCorner(cx, cy, k + 1);
+      ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+    }
   }
   ctx.stroke(); ctx.restore();
 }
@@ -2522,7 +2665,7 @@ function recomputeCell(){
   if(!STATE.puzzle) return;
   const rows = STATE.puzzle.rows, cols = STATE.puzzle.cols;
   const wrap = document.getElementById('canvasWrap');
-  wrap.classList.toggle('fit-board', rows !== cols);
+  wrap.classList.toggle('fit-board', rows !== cols || isHexBoard());
   const gameWrap = wrap.closest('.game-wrap');
   const header = document.querySelector('header');
   const headerH = header.offsetHeight || 0;
@@ -2550,6 +2693,15 @@ function recomputeCell(){
     availH = Math.max(180, window.innerHeight - headerH - 24 - 2*12);
   }
 
+  if (isHexBoard()){
+    // Board size in cell widths: rows overlap by a quarter of a cell height.
+    const bw = cols + 0.5, bh = (1.5 * rows + 0.5) / SQRT3;
+    VIEW_ROT = false;
+    CELL = Math.max(30, Math.min(128, Math.floor(Math.min((availW - 2*BOARD_PAD) / bw, (availH - 2*BOARD_PAD) / bh))));
+    resizeCanvas(bh, bw);
+    drawGrid();
+    return;
+  }
   // Fit both sides. On a phone-sized screen, turn a rectangular board when that gives bigger cells;
   // desktop windows always show it as built. Squares never turn.
   const fit = (r, c) => Math.floor(Math.min((availW - 2*BOARD_PAD) / c, (availH - 2*BOARD_PAD) / r));
@@ -2584,6 +2736,7 @@ function isValidNextCell(y,x){
 function getCellFromEvent(e) {
   const rect = canvas.getBoundingClientRect();
   const sx = e.clientX - rect.left - BOARD_PAD, sy = e.clientY - rect.top - BOARD_PAD; // the board is drawn BOARD_PAD in
+  if (isHexBoard()) return hexCellAt(sx, sy);
   if (VIEW_ROT) return { row: Math.floor((STATE.puzzle.rows * CELL - sx) / CELL), col: Math.floor(sy / CELL) };
   return { row: Math.floor(sy / CELL), col: Math.floor(sx / CELL) };
 }
@@ -2952,8 +3105,23 @@ canvas.addEventListener('pointermove', function(e){
 
   let changed = false;
 
+  // Hex: step cell by cell toward the pointer, so a fast drag doesn't skip cells.
+  if (isHexBoard()){
+    const goal = hexCenter(row, col);
+    for (let guard = 0; guard < STATE.puzzle.rows + STATE.puzzle.cols; guard++){
+      const cur = safeLast(STATE.current); if (!cur || (cur[0] === row && cur[1] === col)) break;
+      let next = null, best = Infinity;
+      for (const [ny, nx] of neighbours(cur[0], cur[1])){
+        if (!inBounds(ny, nx)) continue;
+        const c = hexCenter(ny, nx), d = (c[0]-goal[0])**2 + (c[1]-goal[1])**2;
+        if (d < best){ best = d; next = [ny, nx]; }
+      }
+      if (!next || !tryStepTo(next[0], next[1])) break;
+      changed = true;
+    }
+  }
   // Adjacent — single step
-  if (Math.abs(row - ly) + Math.abs(col - lx) === 1){
+  else if (Math.abs(row - ly) + Math.abs(col - lx) === 1){
     changed = tryStepTo(row, col);
   }
   // Straight line — walk each intermediate cell
@@ -3030,20 +3198,15 @@ function pathHasSelfParallelSegment(path) {
 
   for (let i = 0; i < path.length; i++) {
     const [r, c] = path[i];
-    const neighbors = [
-      [r - 1, c],
-      [r + 1, c],
-      [r, c - 1],
-      [r, c + 1]
-    ];
+    const neighbors = neighbours(r, c);
 
     for (const [nr, nc] of neighbors) {
       const key = nr + ',' + nc;
       if (!indexByCell.has(key) || !canStep(r, c, nr, nc)) continue;
 
       const j = indexByCell.get(key);
-      // Adjacent along the path (i-1 or i+1) is fine
-      if (Math.abs(j - i) === 1) continue;
+      // Close along the path is fine: the next/previous cell, and on hex boards a sharp turn.
+      if (Math.abs(j - i) < strictGap()) continue;
 
       // Any other orth-adjacent same-color cell means the line
       // is running alongside/parallel to itself.
@@ -3344,6 +3507,9 @@ function unloadBoard(){
     return startOK && eps.some(p=>p[0]===last[0]&&p[1]===last[1]);
   }
   function buildSolutionPath(color){
+    // Boards from generate_graph store each pipe; classic boards are traced from the colour grid.
+    const stored = STATE.puzzle && STATE.puzzle.paths && STATE.puzzle.paths[color];
+    if (stored) return stored.map(q => [q[0], q[1]]);
     const sol = getSolutionGrid(); if (!sol) return null;
     const eps = STATE.puzzle.start_points[color]; if (!eps || eps.length < 2) return null;
     const a = eps[0], b = eps[1], rows = STATE.puzzle.rows, cols = STATE.puzzle.cols;
@@ -3360,8 +3526,7 @@ function unloadBoard(){
       if (y===b[0] && x===b[1]){
         if (path.length === total) result = path.slice();
       } else {
-        for (const [dy,dx] of [[-1,0],[1,0],[0,-1],[0,1]]){
-          const ny=y+dy, nx=x+dx;
+        for (const [ny,nx] of neighbours(y,x)){
           if (inSet(ny,nx) && canStep(y,x,ny,nx) && !seen.has(ny+','+nx)){ dfs(ny,nx); if (result) break; }
         }
       }
