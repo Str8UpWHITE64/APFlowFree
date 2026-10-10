@@ -321,6 +321,7 @@
         <label class="small"><input type="checkbox" value="walls"> Walls</label>
         <label class="small"><input type="checkbox" value="rect"> Rectangular</label>
         <label class="small"><input type="checkbox" value="hex"> Hexes</label>
+        <label class="small"><input type="checkbox" value="warps"> Warps</label>
       </div>
       <div class="levels" id="tryoutLevels"></div>
     </div>
@@ -1560,10 +1561,10 @@ function getPairsForLevel(levelIndex, cfg){
 }
 // Board variant flags, joined with '+' in a fixed order ('' = classic). The string seeds the
 // variant's RNG and keys the board cache, so the order must not change.
-const VARIANT_FLAGS = ['hex', 'holes', 'rect', 'walls'];
+const VARIANT_FLAGS = ['hex', 'holes', 'rect', 'walls', 'warps'];
 function normVariant(v){
   const f = new Set(String(v || '').toLowerCase().split(/[+,\s]+/));
-  if (f.has('hex')){ f.delete('rect'); f.delete('walls'); }   // hex boards combine with holes only
+  if (f.has('hex')){ f.delete('rect'); f.delete('walls'); f.delete('warps'); }   // hex boards combine with holes only
   return VARIANT_FLAGS.filter(x => f.has(x)).join('+');
 }
 // Seed and size for a stage. Shared with the prefetcher so a prefetched board is the one the player gets.
@@ -1941,9 +1942,9 @@ setTryoutVariant(TRYOUT_VARIANT);
 (function wireTryoutVariant(){
   const boxes = Array.from(document.querySelectorAll('#tryoutVariant input'));
   const flags = new Set(TRYOUT_VARIANT.split('+'));
-  // Hex boards take Holes only, so Walls and Rectangular grey out while Hexes is ticked.
+  // Hex boards take Holes only, so the other options grey out while Hexes is ticked.
   const sync = ()=>{ const hex = boxes.some(x => x.value === 'hex' && x.checked);
-    for (const x of boxes) if (x.value === 'rect' || x.value === 'walls') x.disabled = hex; };
+    for (const x of boxes) if (x.value === 'rect' || x.value === 'walls' || x.value === 'warps') x.disabled = hex; };
   for (const b of boxes){
     b.checked = flags.has(b.value);
     b.addEventListener('change', ()=>{ sync(); setTryoutVariant(boxes.filter(x => x.checked && !x.disabled).map(x => x.value).join('+')); renderTryoutMenu(); });
@@ -2112,7 +2113,8 @@ function hex_neighbours(r,c){ return (r&1) ? [[r,c+1],[r+1,c+1],[r+1,c],[r,c-1],
 function generate_graph(o){
   const R=o.rows, C=o.cols, n=R*C, rand=o.rand, minGap=o.minGap;
   const adj=[];
-  for(let r=0;r<R;r++) for(let c=0;c<C;c++) adj.push(hex_neighbours(r,c).filter(q=>q[0]>=0&&q[0]<R&&q[1]>=0&&q[1]<C).map(q=>q[0]*C+q[1]));
+  const nbf=o.neighbours || hex_neighbours;
+  for(let r=0;r<R;r++) for(let c=0;c<C;c++) adj.push(nbf(r,c).filter(q=>q[0]>=0&&q[0]<R&&q[1]>=0&&q[1]<C).map(q=>q[0]*C+q[1]));
   const adjSet=adj.map(a=>new Set(a));
   const pick=a=>a[Math.floor(rand()*a.length)];
   const shuffle=a=>{ for(let i=a.length-1;i>0;i--){ const j=Math.floor(rand()*(i+1)); const t=a[i]; a[i]=a[j]; a[j]=t } return a };
@@ -2158,6 +2160,7 @@ function generate_graph(o){
     let ok=paths.size<=target; for(const p of paths.values()) if(p.length<3) ok=false;
     if(!ok) continue;
     const list=Array.from(paths.values());
+    if(o.accept && !o.accept(list)) continue;
     list.sort((a,b)=>Math.min(...a)-Math.min(...b));
     const grid=[], solution=[];
     for(let r=0;r<R;r++){ grid.push(new Array(C).fill('.')); solution.push(new Array(C).fill(null)); }
@@ -2172,6 +2175,34 @@ function generate_graph(o){
   }
   throw new Error('generate_graph: no board for these settings');
 }
+// Tunnels [r1,c1,r2,c2] that some path steps through.
+function usedTunnels(tunnels, paths){
+  const key=(a,b)=>a[0]+','+a[1]+'|'+b[0]+','+b[1], steps=new Set();
+  for(const p of paths) for(let i=1;i<p.length;i++){ steps.add(key(p[i-1],p[i])); steps.add(key(p[i],p[i-1])); }
+  return tunnels.filter(t=>steps.has(key([t[0],t[1]],[t[2],t[3]])));
+}
+// Warps: a few rows join their left and right edge cells, a few columns their top and bottom ones.
+function generate_warps(R, C, pairs, rand){
+  const cand=[];
+  for(let r=0;r<R;r++) cand.push([r,0,r,C-1]);
+  for(let c=0;c<C;c++) cand.push([0,c,R-1,c]);
+  for(let i=cand.length-1;i>0;i--){ const j=Math.floor(rand()*(i+1)); const t=cand[i]; cand[i]=cand[j]; cand[j]=t }
+  const tunnels=cand.slice(0, Math.max(2, Math.round((R+C)/6)));
+  const link=new Map(), k=(r,c)=>r*C+c;
+  for(const t of tunnels){ (link.get(k(t[0],t[1]))||link.set(k(t[0],t[1]),[]).get(k(t[0],t[1]))).push([t[2],t[3]]);
+                           (link.get(k(t[2],t[3]))||link.set(k(t[2],t[3]),[]).get(k(t[2],t[3]))).push([t[0],t[1]]); }
+  const neighbours=(r,c)=>[[r-1,c],[r+1,c],[r,c-1],[r,c+1]].concat(link.get(k(r,c))||[]);
+  const toCells=p=>p.map(v=>[Math.floor(v/C), v%C]);
+  // Want two tunnels in use; settle for fewer on boards where that keeps failing.
+  for(const need of [Math.min(2, tunnels.length), 1, 0]){
+    let p;
+    try{ p=generate_graph({ shape:'square', rows:R, cols:C, pairs, rand, minGap:2, neighbours,
+      accept: list=>usedTunnels(tunnels, list.map(toCells)).length>=need }); }
+    catch(e){ if(need) continue; throw e }
+    p.warps=usedTunnels(tunnels, Object.values(p.paths));
+    return p;
+  }
+}
 // Strict mode on hex boards: a pipe may not touch itself between cells this many steps apart.
 // 3 allows sharp turns but not a pipe running alongside itself. Must match HEX_STRICT_GAP.
 const HEX_MIN_GAP=3;
@@ -2184,6 +2215,8 @@ const HEX_MIN_GAP=3;
 //   walls: walls only on edges between two different colours of the solution, so they never
 //          block it (and never sit between two cells of one pipe, so strict mode is unaffected).
 //   hex:   hex cells from generate_graph instead of a classic board. Combines with holes only.
+//   warps: square board from generate_graph with tunnels joining opposite edge cells of a few rows
+//          or columns. Only tunnels the solution uses are kept.
 function generate_variant(opts){
   const flags=new Set(String(opts.variant).split('+'));
   const pairs=Math.max(2, Math.min(20, Number(opts.pairs)||5));
@@ -2193,10 +2226,12 @@ function generate_variant(opts){
   const base={ seed: opts.seed, pairs: basePairs };
   // Landscape: fits desktop screens, and the generator is much faster wide than tall.
   if(flags.has('rect') && basePairs>=3){ const side=basePairs+2, d=Math.max(1, Math.round(side*0.2)); base.w=side+d; base.h=side-d; }
-  const hex=flags.has('hex');
-  const p=hex ? generate_graph({ shape:'hex', rows:basePairs+2, cols:basePairs+2, pairs:basePairs, rand:vr, minGap:HEX_MIN_GAP })
-              : generate_puzzle(base);
-  if(hex) p.seed=seedInt;
+  const hex=flags.has('hex'), warps=flags.has('warps') && !hex;
+  let p;
+  if(hex) p=generate_graph({ shape:'hex', rows:basePairs+2, cols:basePairs+2, pairs:basePairs, rand:vr, minGap:HEX_MIN_GAP });
+  else if(warps) p=generate_warps(base.h || basePairs+2, base.w || basePairs+2, basePairs, vr);
+  else p=generate_puzzle(base);
+  if(hex || warps) p.seed=seedInt;
   const rows=p.rows, cols=p.cols;
   let sol=p.solution.map(r=>r.slice());
   if(flags.has('holes')){
@@ -2219,6 +2254,7 @@ function generate_variant(opts){
       else { const c=sol[y][x]; row.push(c); (sp[c]=sp[c]||[]).push([y,x]); } } grid.push(row); }
     p.grid=grid; p.start_points=sp;
     if(p.paths){ const np={}; for(const c in p.paths) if(!gone.has(c)) np[relabel.get(c)]=p.paths[c]; p.paths=np; }
+    if(p.warps) p.warps=usedTunnels(p.warps, Object.values(p.paths));   // a removed pipe's tunnels go too
   }
   p.solution=sol;
   if(flags.has('walls') && !hex){
@@ -2447,7 +2483,7 @@ function getColorMapping(){
   return map;
 }
 // Canvas + state
-let CELL=56; const BOARD_PAD=8;
+let CELL=56; let BOARD_PAD=8;   // warp boards widen the margin to show their tunnels
 // A rectangular board turns 90 degrees when that gives bigger cells (a wide board on a portrait
 // phone). Only the view turns; paths and co-op stay in board coordinates.
 let VIEW_ROT = false;
@@ -2471,13 +2507,16 @@ function wallKey(y1,x1,y2,x2){ return (y1<y2 || (y1===y2 && x1<x2)) ? `${y1},${x
 // Both keep [row, col] cells, so paths, saves and co-op are the same for every shape.
 function isHexBoard(){ return !!(STATE.puzzle && STATE.puzzle.shape === 'hex'); }
 // Neighbouring cells (may be off the board). Hex order is E, SE, SW, W, NW, NE, matching hexCorner edges.
+// Warp boards: tunnel partners by "r,c", built when the board loads (null otherwise).
+function warpPartners(r,c){ return (STATE.warpMap && STATE.warpMap.get(r + ',' + c)) || null; }
 function neighbours(r,c){
-  if (!isHexBoard()) return [[r-1,c],[r+1,c],[r,c-1],[r,c+1]];
+  if (!isHexBoard()){ const w = warpPartners(r,c), n = [[r-1,c],[r+1,c],[r,c-1],[r,c+1]]; return w ? n.concat(w) : n; }
   return (r & 1) ? [[r,c+1],[r+1,c+1],[r+1,c],[r,c-1],[r-1,c],[r-1,c+1]]
                  : [[r,c+1],[r+1,c],[r+1,c-1],[r,c-1],[r-1,c-1],[r-1,c]];
 }
+function isWarpStep(y1,x1,y2,x2){ const w = warpPartners(y1,x1); return !!w && w.some(q => q[0] === y2 && q[1] === x2); }
 function touching(y1,x1,y2,x2){
-  if (!isHexBoard()) return Math.abs(y1-y2) + Math.abs(x1-x2) === 1;
+  if (!isHexBoard()) return Math.abs(y1-y2) + Math.abs(x1-x2) === 1 || isWarpStep(y1,x1,y2,x2);
   return neighbours(y1,x1).some(q => q[0] === y2 && q[1] === x2);
 }
 // Strict mode: a pipe may not touch itself between cells this many steps apart along it. On hex
@@ -2514,11 +2553,26 @@ function strokePath(path, width, style){
   for(let i=1;i<path.length;i++){
     const y1=path[i-1][0], x1=path[i-1][1], y2=path[i][0], x2=path[i][1];
     if (hex){ const a=hexCenter(y1,x1), b=hexCenter(y2,x2); ctx.moveTo(a[0],a[1]); ctx.lineTo(b[0],b[1]); continue; }
+    if (Math.abs(y1-y2) + Math.abs(x1-x2) !== 1){   // through a tunnel: out one mouth, in the other
+      const ex = tunnelExit(y1, x1, y2, x2), en = tunnelExit(y2, x2, y1, x1);
+      ctx.moveTo(x1*CELL+CELL/2, y1*CELL+CELL/2); ctx.lineTo(ex[0], ex[1]);
+      ctx.moveTo(en[0], en[1]); ctx.lineTo(x2*CELL+CELL/2, y2*CELL+CELL/2);
+      continue;
+    }
     ctx.moveTo(x1*CELL+CELL/2, y1*CELL+CELL/2); ctx.lineTo(x2*CELL+CELL/2, y2*CELL+CELL/2);
   }
   ctx.stroke();
 }
 
+// Where a pipe leaving (y,x) through its tunnel to (y2,x2) disappears: out in the margin past the edge.
+function tunnelSide(y, x, y2, x2){
+  if (y === y2) return x < x2 ? [0, -1] : [0, 1];   // row tunnel: the cell further left exits left
+  return y < y2 ? [-1, 0] : [1, 0];
+}
+function tunnelExit(y, x, y2, x2){
+  const [dy, dx] = tunnelSide(y, x, y2, x2), out = CELL / 2 + BOARD_PAD * 0.85;
+  return [x*CELL + CELL/2 + dx*out, y*CELL + CELL/2 + dy*out];
+}
 function drawGrid(){
   if(!STATE.puzzle) return;
   const rows=STATE.puzzle.rows, cols=STATE.puzzle.cols;
@@ -2588,7 +2642,15 @@ function drawObstacles(){
   const hasHoles = g.some(r => r.includes('#'));
   const open = (y, x) => y >= 0 && y < R && x >= 0 && x < C && g[y][x] !== '#';
   if (isHexBoard()){ drawHexBarriers(open); return; }
-  if (!hasHoles && !walls.length) return;
+  const tunnels = STATE.puzzle.warps || [];
+  if (!hasHoles && !walls.length && !tunnels.length) return;
+  // Tunnel mouths: the outline has a gap there, with a short channel out into the margin.
+  const mouths = new Set();
+  for (const [a, b, c, d] of tunnels){
+    const s1 = tunnelSide(a, b, c, d), s2 = tunnelSide(c, d, a, b);
+    mouths.add(a + ',' + b + ',' + s1); mouths.add(c + ',' + d + ',' + s2);
+  }
+  const mouth = (y, x, dy, dx) => mouths.has(y + ',' + x + ',' + [dy, dx]);
   // Whole cells in one fill, so neighbouring holes read as one shape with no seams.
   ctx.fillStyle = currentTheme.hole; ctx.beginPath();
   for (let y = 0; y < R; y++) for (let x = 0; x < C; x++) if (!open(y, x)) ctx.rect(x*CELL, y*CELL, CELL, CELL);
@@ -2600,10 +2662,16 @@ function drawObstacles(){
   const seg = (x1, y1, x2, y2) => { ctx.moveTo(x1*CELL, y1*CELL); ctx.lineTo(x2*CELL, y2*CELL); };
   for (let y = 0; y < R; y++) for (let x = 0; x < C; x++){
     if (!open(y, x)) continue;
-    if (!open(y-1, x)) seg(x, y, x+1, y);
-    if (!open(y+1, x)) seg(x, y+1, x+1, y+1);
-    if (!open(y, x-1)) seg(x, y, x, y+1);
-    if (!open(y, x+1)) seg(x+1, y, x+1, y+1);
+    if (!open(y-1, x) && !mouth(y, x, -1, 0)) seg(x, y, x+1, y);
+    if (!open(y+1, x) && !mouth(y, x, 1, 0)) seg(x, y+1, x+1, y+1);
+    if (!open(y, x-1) && !mouth(y, x, 0, -1)) seg(x, y, x, y+1);
+    if (!open(y, x+1) && !mouth(y, x, 0, 1)) seg(x+1, y, x+1, y+1);
+  }
+  const reach = BOARD_PAD * 0.85 / CELL;   // channel length, in cells
+  for (const m of mouths){
+    const [y, x, dy, dx] = m.split(',').map(Number);
+    if (dx){ const ex = dx < 0 ? x : x + 1; seg(ex, y, ex + dx*reach, y); seg(ex, y+1, ex + dx*reach, y+1); }
+    else   { const ey = dy < 0 ? y : y + 1; seg(x, ey, x, ey + dy*reach); seg(x+1, ey, x+1, ey + dy*reach); }
   }
   for (const [y1, x1, y2, x2] of walls){
     if (y1 === y2) seg(x2, y1, x2, y1+1);   // between left/right cells
@@ -2694,6 +2762,7 @@ function recomputeCell(){
   }
 
   if (isHexBoard()){
+    BOARD_PAD = 8;
     // Board size in cell widths: rows overlap by a quarter of a cell height.
     const bw = cols + 0.5, bh = (1.5 * rows + 0.5) / SQRT3;
     VIEW_ROT = false;
@@ -2702,6 +2771,16 @@ function recomputeCell(){
     drawGrid();
     return;
   }
+  // Warp boards get 0.4 of a cell of margin for their tunnels, and never turn.
+  if (STATE.puzzle.warps && STATE.puzzle.warps.length){
+    VIEW_ROT = false;
+    CELL = Math.max(30, Math.min(128, Math.floor(Math.min(availW / (cols + 0.8), availH / (rows + 0.8)))));
+    BOARD_PAD = Math.max(8, Math.round(CELL * 0.4));
+    resizeCanvas(rows, cols);
+    drawGrid();
+    return;
+  }
+  BOARD_PAD = 8;
   // Fit both sides. On a phone-sized screen, turn a rectangular board when that gives bigger cells;
   // desktop windows always show it as built. Squares never turn.
   const fit = (r, c) => Math.floor(Math.min((availW - 2*BOARD_PAD) / c, (availH - 2*BOARD_PAD) / r));
@@ -3033,7 +3112,7 @@ canvas.addEventListener('pointerdown', function(e){
   if (partnerHolds(val)){ playerLog('Your partner is drawing that color right now.'); return; }
 
   // Select color and build a working path from the touched point
-  STATE.active = val;
+  STATE.active = val; STATE.warpPause = false;
   STATE.hasReachedEnd = false;
 
   clearPathForColor(STATE.active);
@@ -3097,6 +3176,7 @@ canvas.addEventListener('pointermove', function(e){
   if (!STATE.current || STATE.current.length === 0) return;
 
   const { row, col } = getCellFromEvent(e);
+  if (STATE.warpMap && warpDrag(row, col)) return;
   if (!inBounds(row, col)) return;
 
   const last = safeLast(STATE.current); if (!last) return;
@@ -3138,6 +3218,27 @@ canvas.addEventListener('pointermove', function(e){
 
   if (changed){ drawGrid(); coopSendStroke(); }
 }, { passive: false });
+// Warp boards. Dragging off the board through a tunnel mouth jumps the pipe to the other end, where
+// it waits while the finger slides across; drawing resumes once the pointer reaches the pipe's end
+// or a cell next to it. Returns true when the move was handled here.
+function warpDrag(row, col){
+  const head = safeLast(STATE.current); if (!head) return false;
+  if (STATE.warpPause){
+    if (inBounds(row, col) && (row === head[0] && col === head[1] || Math.abs(row - head[0]) + Math.abs(col - head[1]) === 1))
+      STATE.warpPause = false;
+    if (STATE.warpPause) return true;
+    return row === head[0] && col === head[1];
+  }
+  if (inBounds(row, col)) return false;
+  for (const [ty, tx] of warpPartners(head[0], head[1]) || []){
+    const [dy, dx] = tunnelSide(head[0], head[1], ty, tx);
+    const through = dx ? (row === head[0] && Math.sign(col - head[1]) === dx) : (col === head[1] && Math.sign(row - head[0]) === dy);
+    if (!through) continue;
+    if (tryStepTo(ty, tx)){ STATE.warpPause = true; drawGrid(); coopSendStroke(); }
+    return true;
+  }
+  return true;
+}
 function rebuildGridForColor(color){
   const eps = STATE.puzzle.start_points[color] || [];
   const isEndpoint = (y,x)=> eps.some(p=>p[0]===y && p[1]===x);
@@ -3371,6 +3472,12 @@ function applyPuzzle(p){
   if (BANNER_TIMEOUT){ clearTimeout(BANNER_TIMEOUT); BANNER_TIMEOUT = null; }
   STATE.puzzle=p; STATE.paths={}; STATE.gridState=Array.from({length:p.rows},()=> Array(p.cols).fill(null));
   STATE.walls = (p.walls && p.walls.length) ? new Set(p.walls.map(w => wallKey(w[0], w[1], w[2], w[3]))) : null;
+  STATE.warpMap = null; STATE.warpPause = false;
+  if (p.warps && p.warps.length){
+    STATE.warpMap = new Map();
+    const add = (a, b) => { const k = a[0] + ',' + a[1]; if (!STATE.warpMap.has(k)) STATE.warpMap.set(k, []); STATE.warpMap.get(k).push(b); };
+    for (const [a, b, c, d] of p.warps){ add([a, b], [c, d]); add([c, d], [a, b]); }
+  }
   document.getElementById('winBanner').classList.remove('show');
   recomputeCell();
   const info=document.getElementById('serverInfo');

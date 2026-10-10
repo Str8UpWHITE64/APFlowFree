@@ -44,7 +44,7 @@ function corpus(){
     cases.push({ pairs, seed: `tryout:Level ${L}:${s}` });
   }
   // Board variants (opt-in, see generate_variant).
-  for (const variant of ['holes', 'rect', 'walls', 'holes+walls', 'holes+rect+walls', 'hex', 'hex+holes'])
+  for (const variant of ['holes', 'rect', 'walls', 'holes+walls', 'holes+rect+walls', 'hex', 'hex+holes', 'warps', 'holes+rect+walls+warps'])
     for (let pairs = 2; pairs <= 14; pairs += 3)
       for (let i = 0; i < 3; i++) cases.push({ pairs, seed: String(100000000 + Math.floor(rnd() * 900000000)), variant });
   return cases;
@@ -62,6 +62,7 @@ if (!isMainThread){
     const fields = [p.grid, p.start_points, p.rows, p.cols, p.seed, p.solution, rng.n, rng.last];
     if (c.variant) fields.push(p.walls || [], p.variant);
     if (p.shape) fields.push(p.shape, p.paths);
+    if (p.warps) fields.push(p.warps);
     const body = JSON.stringify(fields);
     parentPort.postMessage({ key: keyOf(c), hash: crypto.createHash('sha256').update(body).digest('hex').slice(0, 16) });
   }
