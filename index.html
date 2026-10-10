@@ -512,6 +512,8 @@ function showView(id){
   if (typeof updateHelperButtons === 'function') updateHelperButtons();
   // Leaving the puzzle screen mid-build cancels the load.
   if (id !== 'view-player' && typeof Player !== 'undefined' && Player.cancelLoad) Player.cancelLoad();
+  // The menu skips updates while hidden; catch up now.
+  if (id === 'view-hub' && typeof MENU !== 'undefined' && MENU.dirty) renderMenu();
   // Scroll to top so the puzzle/view is visible
   window.scrollTo(0, 0);
 }
@@ -534,9 +536,21 @@ const LS_PREFIX = 'FF_HUB_';
 const CFG_KEY = LS_PREFIX + 'config';
 
 // In-memory progress cache (per slot)
-let progressMem = {}; // { [slot]: { "Level X": { "stageIdx": {color->path} } } }
+let progressMem = {}; // { [slot]: { "Level X": { "stageIdx": cell } } }
 function getProgress(slot){ return progressMem[slot] || {}; }
 function setProgress(slot, data){ progressMem[slot] = data || {}; }
+
+// A progress cell is one of: {color: path} (solved, with its lines), 1 (solved), 2 or {__collected:true}
+// (auto-completed). Objects come from this session or the legacy save; numbers from the per-level keys.
+// Rank: 0 none, 1 collected, 2 solved, 3 solved with lines. Higher wins a merge.
+function cellRank(c){
+  if (c === 1) return 2;
+  if (c === 2) return 1;
+  if (!c || typeof c !== 'object') return 0;
+  if (c.__collected) return 1;
+  return Object.keys(c).length ? 3 : 0;
+}
+function cellWire(c){ const r = cellRank(c); return r >= 2 ? 1 : r === 1 ? 2 : 0; }
 
 function saveConfig(cfg){ lsSet(CFG_KEY, JSON.stringify(cfg)); }
 function loadConfig(){ try{ return JSON.parse(lsGet(CFG_KEY)||'{}') }catch{ return {} } }
@@ -548,8 +562,19 @@ function locationNameFromId(id){ return idToLocationName[Number(id)] || `Loc#${i
 /********************************
  * Logging
  ********************************/
-function hubLog(msg){ const el=document.getElementById('hubLog'); const t=new Date().toLocaleTimeString(); el.innerHTML += `[${t}] ${msg}<br>`; el.scrollTop=el.scrollHeight }
-function playerLog(msg){ const el=document.getElementById('playerLog'); const t=new Date().toLocaleTimeString(); el.innerHTML += `[${t}] ${msg}<br>`; el.scrollTop=el.scrollHeight }
+// Append-only, capped at LOG_MAX lines, scrolled once per frame: rebuilding innerHTML per line made a
+// reconnect that replays thousands of checks hang the page.
+const LOG_MAX = 500;
+function appendLog(id, msg){
+  const el = document.getElementById(id); if (!el) return;
+  const line = document.createElement('div');
+  line.innerHTML = `[${new Date().toLocaleTimeString()}] ${msg}`;
+  el.appendChild(line);
+  while (el.childNodes.length > LOG_MAX) el.removeChild(el.firstChild);
+  if (!el._scrollQueued){ el._scrollQueued = true; requestAnimationFrame(()=>{ el._scrollQueued = false; el.scrollTop = el.scrollHeight; }); }
+}
+function hubLog(msg){ appendLog('hubLog', msg); }
+function playerLog(msg){ appendLog('playerLog', msg); }
 
 /********************************
  * Persistent WebSocket (singleton)
@@ -653,7 +678,19 @@ function recomputeCharges(){
   SOLVE_CHARGES = Math.max(0, SOLVE_RECEIVED - SOLVE_USED);
   SKIP_CHARGES = Math.max(0, SKIP_RECEIVED - SKIP_USED);
 }
+// Legacy save: one key holding every level with full lines. Still read (and watched, for older clients)
+// but no longer written, since every change echoed the whole blob to every subscriber.
 function progressKey(){ return `FlowFree_${currentSlot}_completed_levels`; }
+// Current save: one small key per level, { "<stageIdx>": 1 solved | 2 collected }. The lines of a solved
+// board live in that stage's co-op key (wipKey), which already holds them.
+function doneKey(levelNum){ return `FlowFree_${currentSlot}_done_${Number(levelNum)}`; }
+function doneKeys(){ const n = Number(slot_data.number_of_levels || 0); const out = []; for (let L = 1; L <= n; L++) out.push(doneKey(L)); return out; }
+function levelFromDoneKey(k){
+  const pre = `FlowFree_${currentSlot}_done_`;
+  if (!k.startsWith(pre)) return null;
+  const L = Number(k.slice(pre.length));
+  return Number.isInteger(L) && L > 0 ? `Level ${L}` : null;
+}
 function usedKey(kind){ return `FlowFree_${currentSlot}_${kind}_used`; }
 function spendHelper(kind){
   const before = kind === 'solve' ? SOLVE_USED : SKIP_USED;
@@ -1049,26 +1086,46 @@ function hoverScout(levelNum, stageIdx0, done){
 }
 
 // Share hints (create_as_hint:2) for every unlocked, not-yet-checked puzzle we have — called on
-// connect and whenever new stages unlock, so receivers learn where their items are without the
-// player hovering each one. HINT_SCOUTED keeps it idempotent across its several call sites, and the
-// server only broadcasts each hint once (only_new).
+// connect, whenever new stages unlock and after a solve, so receivers learn where their items are
+// without the player hovering each one. HINT_SCOUTED keeps it idempotent across its several call
+// sites, and the server only broadcasts each hint once (only_new).
+// Past HINT_EAGER_MAX open locations (only reachable above the old 20x20 size) that would flood every
+// receiver, so it hints just the next HINT_LEVEL_WINDOW unsolved stages of each open level instead;
+// solving moves the window along and hover still hints any single stage.
+const HINT_EAGER_MAX = 400, HINT_LEVEL_WINDOW = 5, HINT_CHUNK = 100;
 function hintUnlockedPuzzles(){
   if (tryoutMode || !isConnected) return;
-  const ids = [];
+  const prog = getProgress(currentSlot) || {};
+  const perLevel = []; // per open level: its open stages with their unchecked location ids, in order
+  const distinct = new Set();
   for (const levelName in LEVEL_STATUS){
     const L = LEVEL_STATUS[levelName];
     if (!L || L.locked) continue;
     const m = levelName.match(/Level\s+(\d+)/i); if (!m) continue;
     const levelNum = Number(m[1]);
+    const stages = [];
     for (const sKey in L.stages){
       if (L.stages[sKey].locked) continue;
-      for (const id of locationsForStageReward(levelNum, Number(sKey) - 1)){
-        const n = Number(id);
-        if (!checkedLocations.has(n) && !HINT_SCOUTED.has(n)){ HINT_SCOUTED.add(n); ids.push(n); }
-      }
+      const s0 = Number(sKey) - 1;
+      const ids = locationsForStageReward(levelNum, s0).map(Number).filter(n => !checkedLocations.has(n));
+      if (!ids.length) continue;
+      stages.push({ ids, solved: !!(prog[levelName] && prog[levelName][s0]) });
+      for (const n of ids) distinct.add(n);
+    }
+    perLevel.push(stages);
+  }
+  const windowed = distinct.size > HINT_EAGER_MAX;
+  const ids = [];
+  for (const stages of perLevel){
+    let taken = 0;
+    for (const st of stages){
+      if (windowed && (st.solved || taken >= HINT_LEVEL_WINDOW)) continue;
+      if (windowed) taken++;
+      for (const n of st.ids) if (!HINT_SCOUTED.has(n)){ HINT_SCOUTED.add(n); ids.push(n); }
     }
   }
-  if (ids.length) WS.send([{ cmd:'LocationScouts', locations: ids, create_as_hint: 2 }]);
+  for (let i = 0; i < ids.length; i += HINT_CHUNK)
+    WS.send([{ cmd:'LocationScouts', locations: ids.slice(i, i + HINT_CHUNK), create_as_hint: 2 }]);
 }
 
 // One tooltip row for a reward location: "<classification> → <receiver>" — no item name, by design.
@@ -1154,18 +1211,12 @@ function refreshStageTip(locations){
   }
 }
 
-// Wire hover/focus preview onto a stage button. Scouts (hints) only unlocked, not-yet-completed stages.
-function attachStageTip(btn, levelNum, stageIdx0, unlocked, done, collected){
-  const show = ()=>{
-    if (unlocked || done) hoverScout(levelNum, stageIdx0, done);
-    // Hover is the best hint of the next click. Skipped for completed stages, their board was dropped.
-    if (unlocked && !done) PuzzleGen.prefetch([stageParams(`Level ${levelNum}`, stageIdx0, levelNum)], true);
-    showStageTip(btn, levelNum, stageIdx0, unlocked, done, collected);
-  };
-  btn.addEventListener('mouseenter', show);
-  btn.addEventListener('focus', show);
-  btn.addEventListener('mouseleave', hideStageTip);
-  btn.addEventListener('blur', hideStageTip);
+// Hover/focus preview for a menu stage button. Scouts (hints) only unlocked, not-yet-completed stages.
+function showStageTipFor(btn, levelNum, stageIdx0, unlocked, done, collected){
+  if (unlocked || done) hoverScout(levelNum, stageIdx0, done);
+  // Hover is the best hint of the next click. Skipped for completed stages, their board was dropped.
+  if (unlocked && !done) PuzzleGen.prefetch([stageParams(`Level ${levelNum}`, stageIdx0, levelNum)], true);
+  showStageTip(btn, levelNum, stageIdx0, unlocked, done, collected);
 }
 
 function titleCase(s){
@@ -1195,34 +1246,67 @@ function updateStatus(txt, warn=false){ const el=document.getElementById('status
 function requestSavedProgress(){
   const progKey = `FlowFree_${currentSlot}_completed_levels`;
   consumablesKey = `FlowFree_${currentSlot}_consumables`;   // AP data storage; the server scopes it to this room
-  WS.send([{cmd:'Get', keys:[progKey, consumablesKey, usedKey('solve'), usedKey('skip')]}]);
+  WS.send([{cmd:'Get', keys:[progKey, consumablesKey, usedKey('solve'), usedKey('skip'), ...doneKeys()]}]);
 }
-// 'update' per level instead of replacing the blob, so another device saving a different level isn't clobbered.
-function pushSavedProgressToServer(levelNames){
-  const keyName = `FlowFree_${currentSlot}_completed_levels`;
+// Write stages ([levelName, stageIdx] pairs) to their level keys. 'update' merges per stage, so two
+// devices saving different stages of the same level can't clobber each other.
+function pushSavedProgressToServer(stages){
+  if (!WS.isOpen()) return; // the reconnect merge pushes whatever the server is missing
   const progress = getProgress(currentSlot) || {};
-  const value = {};
-  for (const n of (levelNames || Object.keys(progress))) if (progress[n]) value[n] = progress[n];
-  if (!Object.keys(value).length) return;
-  WS.send([{ cmd:'Set', key:keyName, want_reply:false, default:{}, operations:[{operation:'update', value}] }]);
+  const byLevel = {};
+  for (const [lvl, s] of stages){
+    const w = cellWire(progress[lvl] && progress[lvl][s]);
+    const L = Number(String(lvl).replace(/\D+/g, ''));
+    if (!w || !L) continue;
+    (byLevel[L] = byLevel[L] || {})[String(s)] = w;
+  }
+  const cmds = Object.keys(byLevel).map(L => ({ cmd:'Set', key: doneKey(L), want_reply:false, default:{},
+                                                 operations:[{ operation:'update', value: byLevel[L] }] }));
+  if (cmds.length) WS.send(cmds);
 }
 
-// Merge server progress with memory (e.g. stages solved while offline). A real solve beats a collected
-// marker, otherwise the server wins. Levels with stages the server lacks get pushed back.
+// Merge server progress ({ level: { stageIdx: cell } }, legacy or per-level) into memory. The higher
+// rank wins (a real solve beats a collected marker; local lines are kept over a bare solved flag).
 function mergeServerProgress(server){
   const local = getProgress(currentSlot) || {};
-  const merged = {}, pushBack = [];
-  for (const lvl of new Set([...Object.keys(server || {}), ...Object.keys(local)])){
-    const srv = (server && server[lvl]) || {}, loc = local[lvl] || {};
-    merged[lvl] = {};
-    for (const s of new Set([...Object.keys(srv), ...Object.keys(loc)])){
-      const a = srv[s], b = loc[s];
-      merged[lvl][s] = (a && !a.__collected) ? a : (b && !b.__collected) ? b : (a || b);
+  for (const lvl of Object.keys(server || {})){
+    const srv = server[lvl];
+    if (!srv || typeof srv !== 'object') continue;
+    const loc = local[lvl] = local[lvl] || {};
+    for (const s of Object.keys(srv)){
+      if (cellRank(srv[s]) > cellRank(loc[s])) loc[s] = srv[s];
     }
-    if (Object.keys(loc).some(s => !srv[s])) pushBack.push(lvl);
   }
-  setProgress(currentSlot, merged);
-  if (pushBack.length) pushSavedProgressToServer(pushBack);
+  setProgress(currentSlot, local);
+}
+// Full snapshot from a Retrieved: legacy blob plus every per-level key. Stages we know more about than
+// the server (solved offline, or solved where it only has a collected marker) get pushed back.
+function mergeServerSnapshot(legacy, perLevel){
+  const server = {};
+  const add = (lvl, s, c) => { const t = server[lvl] = server[lvl] || {}; if (cellRank(c) > cellRank(t[s])) t[s] = c; };
+  for (const lvl of Object.keys(legacy || {})) for (const s of Object.keys(legacy[lvl] || {})) add(lvl, s, legacy[lvl][s]);
+  for (const lvl of Object.keys(perLevel || {})) for (const s of Object.keys(perLevel[lvl] || {})) add(lvl, s, perLevel[lvl][s]);
+  const wireRank = c => Math.min(2, cellRank(c));
+  const before = getProgress(currentSlot) || {};
+  const ahead = [];
+  for (const lvl of Object.keys(before)) for (const s of Object.keys(before[lvl] || {})){
+    if (wireRank(before[lvl][s]) > wireRank(server[lvl] && server[lvl][s])) ahead.push([lvl, s]);
+  }
+  mergeServerProgress(server);
+  if (ahead.length){
+    pushSavedProgressToServer(ahead);
+    // Solved offline: the co-op key never got the lines, so save them now for reopening the board.
+    for (const [lvl, s] of ahead) saveSolvedLines(lvl, Number(s));
+  }
+}
+// Copy a solved board's lines (held in memory) into its stage key, the same shape co-op writes.
+function saveSolvedLines(levelName, stageIdx){
+  const prog = getProgress(currentSlot) || {};
+  const cell = prog[levelName] && prog[levelName][stageIdx];
+  if (cellRank(cell) !== 3) return;
+  const entries = {};
+  for (const c of Object.keys(cell)) if (Array.isArray(cell[c])) entries[c] = { p: cell[c], s: coopStamp(), c: COOP_CID };
+  coopWrite(wipKey(levelName, stageIdx), entries);
 }
 
 /********************************
@@ -1321,12 +1405,15 @@ function sendLocationChecks(ids){
   if(!fresh.length || !WS.isOpen()) return;
   WS.send([{ cmd: 'LocationChecks', locations: fresh }]);
 
-  for (const id of fresh){
-    SENT_LOCATION_IDS.add(id);
+  for (const id of fresh) SENT_LOCATION_IDS.add(id);
+  // A reconnect can replay thousands of checks; name a few, count the rest.
+  const LOG_NAMES = 10;
+  for (const id of fresh.slice(0, LOG_NAMES)){
     const name = escapeHTML(idToLocationName[id] || `Location ${id}`);
     hubLog(`Checked: ${name}`);
     playerLog(`Checked: ${name}`);
   }
+  if (fresh.length > LOG_NAMES){ const more = `Checked ${fresh.length - LOG_NAMES} more locations`; hubLog(more); playerLog(more); }
 }
 
 function locationsToSendAfterStage(levelName, stageIdx0){
@@ -1485,78 +1572,131 @@ function resendAllFulfilledChecks(){
   maybeSendGoalIfMet();
 }
 
-function renderMenu(){
-  const levelsEl = document.getElementById('levels');
-  levelsEl.innerHTML = '';
+// The menu is built once per slot/size and then patched in place: a big game has thousands of stage
+// buttons and this runs on every item, check and save. Clicks and hovers are delegated, so they read the
+// stage's state when they fire. While the hub is hidden only the dirty flag is set.
+let MENU = { sig: '', levels: [], dirty: false };
 
-  const { nLevels, stagesPer } = getLevelInfo();
+function buildMenu(levelsEl, nLevels, stagesPer){
+  levelsEl.innerHTML = '';
+  MENU.levels = [];
+  const frag = document.createDocumentFragment();
+  for (let i = 1; i <= nLevels; i++){
+    const lvlDiv = document.createElement('div');
+    lvlDiv.className = 'level';
+    const title = document.createElement('h3');
+    title.appendChild(document.createTextNode(`Level ${i}`));
+    const cnt = document.createElement('span');
+    title.appendChild(cnt);
+    lvlDiv.appendChild(title);
+    const row = document.createElement('div');
+    row.className = 'stage-row';
+    const btns = [];
+    for (let s = 0; s < stagesPer; s++){
+      const btn = document.createElement('button');
+      btn.className = 'stage';
+      btn.textContent = `Stage ${s + 1}`;
+      btn.dataset.level = String(i);
+      btn.dataset.stage = String(s);
+      btn._st = '';
+      row.appendChild(btn);
+      btns.push(btn);
+    }
+    lvlDiv.appendChild(row);
+    frag.appendChild(lvlDiv);
+    MENU.levels.push({ cnt, cntSt: '', btns });
+  }
+  levelsEl.appendChild(frag);
+}
+
+// Current state of one menu stage, read at render time and again when a click or hover fires.
+function menuStageState(levelNum, s){
+  const name = `Level ${levelNum}`;
   const progress = getProgress(currentSlot) || {};
+  const r = cellRank(progress[name] && progress[name][s]);
+  const done = r > 0, collected = r === 1;
+  const usable = isLevelUnlocked(name) && isStageUnlocked(name, s + 1);
+  return { name, done, collected, usable };
+}
+
+function menuStageBtn(e){
+  const btn = e.target && e.target.closest ? e.target.closest('button.stage') : null;
+  if (!btn || !btn.dataset.level) return null;
+  // mouseover/mouseout fire for children too; only count actually entering or leaving the button.
+  if ((e.type === 'mouseover' || e.type === 'mouseout') && e.relatedTarget && btn.contains(e.relatedTarget)) return null;
+  return btn;
+}
+
+(function wireMenu(){
+  const levelsEl = document.getElementById('levels');
+  if (!levelsEl) return;
+  levelsEl.addEventListener('click', e => {
+    const btn = menuStageBtn(e); if (!btn || btn.disabled) return;
+    const L = Number(btn.dataset.level), s = Number(btn.dataset.stage);
+    if (!menuStageState(L, s).usable) return;
+    startStage(`Level ${L}`, s, (slot_data.seeds||{}), L);
+  });
+  // Hover/focus preview: show the reward's item classification without opening the stage (so we
+  // never risk a DeathLink from backing out just to peek). For unlocked, uncompleted stages this
+  // also shares a free hint (create_as_hint:2) so the item's receiver learns it lives here —
+  // hints go out only for puzzles we actually have.
+  const show = e => {
+    const btn = menuStageBtn(e); if (!btn) return;
+    const L = Number(btn.dataset.level), s = Number(btn.dataset.stage);
+    const st = menuStageState(L, s);
+    showStageTipFor(btn, L, s, st.usable, st.done, st.collected);
+  };
+  const hide = e => { if (menuStageBtn(e)) hideStageTip(); };
+  levelsEl.addEventListener('mouseover', show);
+  levelsEl.addEventListener('focusin', show);
+  levelsEl.addEventListener('mouseout', hide);
+  levelsEl.addEventListener('focusout', hide);
+})();
+
+function renderMenu(){
+  if (typeof Player !== 'undefined' && Player.refreshNav) Player.refreshNav(); // unlocks can open new stages mid-puzzle
+  const hub = document.getElementById('view-hub');
+  if (hub && !hub.classList.contains('show')){ MENU.dirty = true; return; }
+  MENU.dirty = false;
+
+  const levelsEl = document.getElementById('levels');
+  const { nLevels, stagesPer } = getLevelInfo();
+  const sig = `${currentSlot}|${nLevels}|${stagesPer}`;
+  if (MENU.sig !== sig || MENU.levels.length !== nLevels || !levelsEl.firstChild){
+    buildMenu(levelsEl, nLevels, stagesPer);
+    MENU.sig = sig;
+  }
 
   // Goal progress drives both the summary bar and the per-level counters (same source as the check).
   const gp = goalProgress();
   const bar = document.getElementById('goalBar');
-  if (bar) bar.innerHTML = goalBarHTML(gp);
+  if (bar){ const h = goalBarHTML(gp); if (bar._html !== h){ bar.innerHTML = h; bar._html = h; } }
 
   for (let i = 1; i <= nLevels; i++){
-    const name = `Level ${i}`;
-    const lvlDiv = document.createElement('div');
-    lvlDiv.className = 'level';
-
-    const title = document.createElement('h3');
-    title.appendChild(document.createTextNode(name));
+    const ml = MENU.levels[i - 1];
     const li = gp.levels[i - 1];
-    if (li){
-      const cnt = document.createElement('span');
-      cnt.className = 'lvl-count' + (li.met ? ' met' : '');
-      cnt.textContent = `${li.done}/${li.need}`;
-      cnt.title = li.met ? 'This level meets the goal'
-                         : `${li.need - li.done} more stage${li.need - li.done === 1 ? '' : 's'} to meet the goal`;
-      title.appendChild(cnt);
+    const cst = li ? `${li.done}/${li.need}/${li.met ? 1 : 0}` : '';
+    if (ml.cntSt !== cst){
+      ml.cntSt = cst;
+      if (li){
+        ml.cnt.className = 'lvl-count' + (li.met ? ' met' : '');
+        ml.cnt.textContent = `${li.done}/${li.need}`;
+        ml.cnt.title = li.met ? 'This level meets the goal'
+                              : `${li.need - li.done} more stage${li.need - li.done === 1 ? '' : 's'} to meet the goal`;
+        ml.cnt.hidden = false;
+      } else ml.cnt.hidden = true;
     }
-    lvlDiv.appendChild(title);
-
-    const row = document.createElement('div');
-    row.className = 'stage-row';
-
     for (let s = 0; s < stagesPer; s++){
-      const stageIdx1 = s + 1;
-      const btn = document.createElement('button');
-      btn.className = 'stage';
-      btn.textContent = `Stage ${stageIdx1}`;
-
+      const btn = ml.btns[s];
       // done state — distinguish an actual solve from an auto-complete (item already collected)
-      const cell = progress[name] && progress[name][s];
-      const done = !!(cell && Object.keys(cell).length);
-      const collected = !!(done && cell.__collected);
-      if (done){
-        if (collected) btn.classList.add('collected');
-        else btn.classList.add('done');
-      }
-
-      // lock gating from LEVEL_STATUS
-      const lvlUnlocked   = isLevelUnlocked(name);
-      const stageUnlocked = isStageUnlocked(name, stageIdx1);
-      const stageUsable   = lvlUnlocked && stageUnlocked;
-
-      if (!stageUsable) {
-        btn.setAttribute('disabled','');
-      } else {
-        btn.addEventListener('click', ()=> startStage(name, s, (slot_data.seeds||{}), i));
-      }
-
-      // Hover/focus preview: show the reward's item classification without opening the stage (so we
-      // never risk a DeathLink from backing out just to peek). For unlocked, uncompleted stages this
-      // also shares a free hint (create_as_hint:2) so the item's receiver learns it lives here —
-      // hints go out only for puzzles we actually have.
-      attachStageTip(btn, i, s, stageUsable, done, collected);
-
-      row.appendChild(btn);
+      const st = menuStageState(i, s);
+      const key = (st.collected ? 'c' : st.done ? 'd' : '-') + (st.usable ? 'u' : 'l');
+      if (btn._st === key) continue;
+      btn._st = key;
+      btn.className = 'stage' + (st.collected ? ' collected' : st.done ? ' done' : '');
+      btn.disabled = !st.usable;
     }
-
-    lvlDiv.appendChild(row);
-    levelsEl.appendChild(lvlDiv);
   }
-  if (typeof Player !== 'undefined' && Player.refreshNav) Player.refreshNav(); // unlocks can open new stages mid-puzzle
 }
 
 function getPairsForLevel(levelIndex, cfg){
@@ -1670,13 +1810,19 @@ function jobForKey(k){
   const L = Number(name.replace(/\D+/g, ''));
   return stageParams(name, Number(s), L);
 }
-// Queue every open stage. priorityKeys (stages a just-received item unlocked) go to the front.
+// Queue open stages, at most PREFETCH_WINDOW of them, well under what PuzzleGen and BoardStore keep,
+// so a big game doesn't build boards only to evict them. priorityKeys (stages a just-received item
+// unlocked) go to the front; the rest follow in menu order. Solving moves the window along.
+const PREFETCH_WINDOW = 150;
+let progressLoaded = false;
 function prefetchOpenStages(priorityKeys){
-  if (tryoutMode || !isConnected || !getLevelInfo().nLevels) return;
+  if (tryoutMode || !isConnected || !progressLoaded || !getLevelInfo().nLevels) return;
   const open = openStageKeys();
   const first = new Set(priorityKeys || []);
-  if (first.size) PuzzleGen.prefetch(open.filter(k => first.has(k)).map(jobForKey), true);
-  PuzzleGen.prefetch(open.filter(k => !first.has(k)).map(jobForKey), false);
+  const front = open.filter(k => first.has(k)).slice(0, PREFETCH_WINDOW);
+  const rest = open.filter(k => !first.has(k)).slice(0, PREFETCH_WINDOW - front.length);
+  if (front.length) PuzzleGen.prefetch(front.map(jobForKey), true);
+  if (rest.length) PuzzleGen.prefetch(rest.map(jobForKey), false);
 }
 // The next stage is the likeliest next click, so it goes first.
 function prefetchNextStage(levelName, stageIndex, levelIndex){
@@ -1763,6 +1909,7 @@ WS.onMessage((msgs)=>{
       // so traps fire and the balance is computed against the authoritative server state.
       SOLVE_RECEIVED = 0; SKIP_RECEIVED = 0;
       consumablesLoaded = false;
+      progressLoaded = false; // prefetch waits for the save, or it would build boards already solved
       PENDING_TRAP_ITEMS = [];
       LOCATION_ITEMS = {};   // re-scout reward previews fresh for this connection
       HINT_SCOUTED = new Set(); // re-send unlocked-puzzle hints fresh for this connection
@@ -1770,14 +1917,13 @@ WS.onMessage((msgs)=>{
       goalReported = false; // re-evaluate/report the goal fresh for this connection
       // Co-op: partners' solves and helper spends show up live; a reconnect rejoins the open puzzle.
       coopWatched = new Set();
-      WS.send([{ cmd:'SetNotify', keys:[progressKey(), consumablesKey, usedKey('solve'), usedKey('skip')] }]);
+      WS.send([{ cmd:'SetNotify', keys:[progressKey(), consumablesKey, usedKey('solve'), usedKey('skip'), ...doneKeys()] }]);
       try { Player.coopRejoin(); } catch {}
       coopAnnounce();
       // DeathLink: advertise the tag now that slot_data is known (Connect is sent before slot_data).
       if (slot_data.death_link) WS.send([{ cmd: 'ConnectUpdate', tags: ['DeathLink'] }]);
       updateHelperButtons();
-      renderMenu();
-      prefetchOpenStages(); // starting levels are open immediately — start building their boards
+      renderMenu(); // boards start building once the saved progress arrives (Retrieved)
       if (WS.reconnecting){
         // Socket dropped and was re-authenticated: clear the sent-cache and replay every fulfilled
         // check so nothing earned during the outage (or dropped on the dead socket) is lost.
@@ -1841,9 +1987,12 @@ WS.onMessage((msgs)=>{
       prefetchOpenStages(openStageKeys().filter(k => !openBefore.has(k))); // build just-unlocked boards first
     }
     else if(cmd==='Retrieved'){
-      const results = msg.keys || {}; const keyName = `FlowFree_${currentSlot}_completed_levels`;
+      const results = msg.keys || {}; const keyName = progressKey();
       if(Object.prototype.hasOwnProperty.call(results, keyName)){
-        mergeServerProgress(results[keyName] || {});
+        const perLevel = {};
+        for (const k of Object.keys(results)){ const lvl = levelFromDoneKey(k); if (lvl && results[k]) perLevel[lvl] = results[k]; }
+        mergeServerSnapshot(results[keyName] || {}, perLevel);
+        progressLoaded = true;
         syncCheckedLocations(); // merge any already-checked (solved-elsewhere / collected) stages
         renderMenu();
         try { Player.hydrateFromSaved && Player.hydrateFromSaved(); } catch {}
@@ -1871,8 +2020,9 @@ WS.onMessage((msgs)=>{
     else if (cmd === 'SetReply'){
       const k = String(msg.key || '');
       if (k.startsWith(coopKeyPrefix())) Player.coopMerge(k, msg.value);
-      else if (k === progressKey()){
-        mergeServerProgress(msg.value || {});
+      else if (k === progressKey() || levelFromDoneKey(k)){
+        const lvl = levelFromDoneKey(k);
+        mergeServerProgress(lvl ? { [lvl]: msg.value || {} } : (msg.value || {}));
         renderMenu();
         maybeSendGoalIfMet();
       }
@@ -3620,7 +3770,10 @@ function checkWin() {
       prog[STATE.meta.level] = prog[STATE.meta.level] || {};
       prog[STATE.meta.level][STATE.meta.stage] = STATE.paths || {};
       setProgress(STATE.meta.slot, prog);
-      pushSavedProgressToServer([STATE.meta.level]);
+      pushSavedProgressToServer([[STATE.meta.level, STATE.meta.stage]]);
+      if (!COOP.key) saveSolvedLines(STATE.meta.level, STATE.meta.stage); // co-op normally saves them
+      hintUnlockedPuzzles(); // big games hint and prefetch a moving window, so move both along
+      prefetchOpenStages();
       PuzzleGen.forget(STATE.meta.seed, STATE.meta.pairs, STATE.meta.variant); // solved: no need to keep its board on disk
 
       const toSend = locationsToSendAfterStage(STATE.meta.level, STATE.meta.stage);
