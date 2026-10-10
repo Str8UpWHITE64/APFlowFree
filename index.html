@@ -2616,6 +2616,17 @@ function drawGrid(){
     strokePath(STATE.current, po, currentTheme.pipeShadow);
     strokePath(STATE.current, pw, cmap[STATE.active]||'#fff');
   }
+  // Parked pipes: a ring where the line is held, to show it's waiting to be picked up.
+  if (STATE.warpMap){
+    ctx.save(); ctx.lineWidth = Math.max(2, Math.round(CELL * 0.08));
+    for (const c in STATE.paths){
+      if (c === STATE.active) continue;
+      const h = parkedHead(c); if (!h) continue;
+      ctx.strokeStyle = cmap[c] || '#fff'; ctx.beginPath();
+      ctx.arc(h[1]*CELL + CELL/2, h[0]*CELL + CELL/2, CELL * 0.3, 0, Math.PI*2); ctx.stroke();
+    }
+    ctx.restore();
+  }
   // Endpoints (faded during Fog so the player must work from memory; pipes stay visible)
   const showLabels = colorblindLabels && !(Date.now() < GRAY_UNTIL);
   ctx.save(); ctx.globalAlpha = fog ? 0.16 : 1;
@@ -2973,7 +2984,8 @@ function validLine(color, p){
     const g = STATE.puzzle.grid[y][x]; if (g !== '.' && g !== color) return false;
   }
   const isEp = q => eps.some(e => e[0] === q[0] && e[1] === q[1]);
-  return isEp(p[0]) && isEp(p[p.length - 1]);
+  const end = p[p.length - 1];
+  return isEp(p[0]) && (isEp(end) || lastWarpIndex(p) === p.length - 1);   // finished, or parked in a tunnel
 }
 // Oldest to newest; a newer line removes any older line it overlaps. Same input, same board, everywhere.
 function resolveEntries(entries){
@@ -3105,9 +3117,12 @@ canvas.addEventListener('pointerdown', function(e){
   if (!STATE.puzzle || !e.isPrimary) return;
   e.preventDefault();
   canvas.setPointerCapture(e.pointerId);
-  const { row, col } = getCellFromEvent(e);
+  let { row, col } = getCellFromEvent(e);
+  // A pipe parked in a tunnel picks up from its held end; tapping the far mouth does the same.
+  const held = parkedAt(row, col);
+  if (held){ row = held.cell[0]; col = held.cell[1]; }
   if (!inBounds(row, col)) return;
-  const val = STATE.puzzle.grid[row][col];
+  const val = held ? held.color : STATE.puzzle.grid[row][col];
   if (val === '.' || val === '#') return;
   if (partnerHolds(val)){ playerLog('Your partner is drawing that color right now.'); return; }
 
@@ -3115,10 +3130,18 @@ canvas.addEventListener('pointerdown', function(e){
   STATE.active = val; STATE.warpPause = false;
   STATE.hasReachedEnd = false;
 
+  const heldPath = held ? STATE.paths[val].slice() : null;
   clearPathForColor(STATE.active);
 
   const old = STATE.paths[STATE.active] || [];
   ACTIVE_BASELINE = new Set(old.map(([y,x])=>`${y},${x}`));
+  if (heldPath){
+    // Carry on from the held end with the whole parked line.
+    STATE.current = heldPath; ACTIVE_BASELINE = new Set(heldPath.map(([y,x])=>`${y},${x}`));
+    for (const [y, x] of heldPath) if (!inEndpoints(val, y, x)) STATE.gridState[y][x] = val;
+    drawGrid(); coopSendStroke(); coopHoldStroke();
+    return;
+  }
 
   if (old.length){
     // If touching somewhere on the existing path, start from that point (inclusive)
@@ -3239,6 +3262,32 @@ function warpDrag(row, col){
   }
   return true;
 }
+// Parked pipes (warp boards): an unfinished line held at the cell where it last came out of a
+// tunnel. It blocks other colours like any line, but never counts as connected.
+function lastWarpIndex(path){
+  for (let i = path.length - 1; i > 0; i--)
+    if (Math.abs(path[i][0] - path[i-1][0]) + Math.abs(path[i][1] - path[i-1][1]) !== 1) return i;
+  return -1;
+}
+function parkedHead(color){
+  const p = STATE.paths[color]; if (!p || p.length < 2) return null;
+  const h = p[p.length - 1];
+  return inEndpoints(color, h[0], h[1]) ? null : h;
+}
+// The parked pipe whose held end is (row, col), or whose tunnel mouth is just past it off the board.
+function parkedAt(row, col){
+  if (!STATE.warpMap) return null;
+  for (const c in STATE.paths){
+    const h = parkedHead(c); if (!h) continue;
+    if (h[0] === row && h[1] === col) return { color: c, cell: h };
+    if (inBounds(row, col)) continue;
+    for (const [ty, tx] of warpPartners(h[0], h[1]) || []){
+      const [dy, dx] = tunnelSide(h[0], h[1], ty, tx);
+      if (row === h[0] + dy && col === h[1] + dx) return { color: c, cell: h };
+    }
+  }
+  return null;
+}
 function rebuildGridForColor(color){
   const eps = STATE.puzzle.start_points[color] || [];
   const isEndpoint = (y,x)=> eps.some(p=>p[0]===y && p[1]===x);
@@ -3269,6 +3318,14 @@ function finishStrokeLocal() {
   if (!last) { STATE.active = null; STATE.current = []; STATE.hasReachedEnd = false; ACTIVE_BASELINE=null; return; }
 
   const ok = endpoints.some(p => p[0] === last[0] && p[1] === last[1]);
+  // Unfinished, but it went through a tunnel: keep it up to the cell where the last tunnel let out.
+  const hold = ok ? -1 : lastWarpIndex(STATE.current);
+  if (hold > 0){
+    STATE.paths[STATE.active] = STATE.current.slice(0, hold + 1);
+    rebuildGridForColor(STATE.active);
+    STATE.active = null; STATE.current = []; STATE.hasReachedEnd = false; ACTIVE_BASELINE = null; STATE.warpPause = false;
+    drawGrid(); return;
+  }
   if (!ok) {
     // Revert only the newly drawn tail (not the baseline)
     for (let i = 0; i < STATE.current.length; i++) {
