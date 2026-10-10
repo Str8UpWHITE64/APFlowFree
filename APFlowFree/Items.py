@@ -59,6 +59,18 @@ def build_useful_items():
     }
 
 
+def build_variant_items():
+    """Variant unlock items (id band 16000+): stages of a variant need its item."""
+    return {
+        "Hex Boards": (16001, ItemClassification.progression),
+        "Hole Boards": (16002, ItemClassification.progression),
+        "Rectangular Boards": (16003, ItemClassification.progression),
+        "Wall Boards": (16004, ItemClassification.progression),
+        "Warp Boards": (16005, ItemClassification.progression),
+        "Bridge Boards": (16006, ItemClassification.progression),
+    }
+
+
 # Pre-build the dicts so they can be imported as module-level constants
 ITEMS = build_level_items()
 ITEMS_B = build_half_items()
@@ -66,3 +78,4 @@ ITEMS_C = build_stage_items()
 ITEMS_FILLER = build_filler_items()
 ITEMS_TRAPS = build_trap_items()
 ITEMS_USEFUL = build_useful_items()
+ITEMS_VARIANTS = build_variant_items()

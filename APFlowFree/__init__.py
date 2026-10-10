@@ -1,10 +1,13 @@
+import random
+
 from worlds.AutoWorld import World
-from .Items import ITEMS, ITEMS_B, ITEMS_C, ITEMS_FILLER, ITEMS_TRAPS, ITEMS_USEFUL, APFlowFreeItem
+from .Items import ITEMS, ITEMS_B, ITEMS_C, ITEMS_FILLER, ITEMS_TRAPS, ITEMS_USEFUL, ITEMS_VARIANTS, APFlowFreeItem
 from .Locations import MAIN_LEVEL_COMPLETION_DICT, SECONDARY_LEVEL_COMPLETION_DICT, INDIVIDUAL_STAGE_COMPLETION_DICT
 from .Options import APFlowFreeOptions
 from .Rules import apply_rules
 from .board_seed_list import BOARD_SEEDS as _BOARD_SEED_LIST
 from .stage_seeds import pick_stage_seeds
+from .variants import FLAG_ORDER, assign_level_variants, level_items
 
 BOARD_SEEDS = {int(k): v for k, v in _BOARD_SEED_LIST.items()}
 
@@ -21,6 +24,7 @@ class APFlowFreeWorld(World):
     item_name_to_id.update({name: data[0] for name, data in ITEMS_FILLER.items()})
     item_name_to_id.update({name: data[0] for name, data in ITEMS_TRAPS.items()})
     item_name_to_id.update({name: data[0] for name, data in ITEMS_USEFUL.items()})
+    item_name_to_id.update({name: data[0] for name, data in ITEMS_VARIANTS.items()})
 
     # Use both MAIN_LEVEL_COMPLETION_DICT and SECONDARY_LEVEL_COMPLETION_DICT to create a mapping for locations
     location_name_to_id = {name: data for name, data in MAIN_LEVEL_COMPLETION_DICT.items()}
@@ -35,6 +39,9 @@ class APFlowFreeWorld(World):
     item_name_to_classification.update({name: data[1] for name, data in ITEMS_FILLER.items()})
     item_name_to_classification.update({name: data[1] for name, data in ITEMS_TRAPS.items()})
     item_name_to_classification.update({name: data[1] for name, data in ITEMS_USEFUL.items()})
+    item_name_to_classification.update({name: data[1] for name, data in ITEMS_VARIANTS.items()})
+
+    item_name_groups = {"Variant Boards": set(ITEMS_VARIANTS)}
 
     def create_item(self, name: str) -> APFlowFreeItem:
         """
@@ -43,6 +50,34 @@ class APFlowFreeWorld(World):
         if name not in self.item_name_to_id:
             raise ValueError(f"Item '{name}' not found in ITEMS!")
         return APFlowFreeItem(name, self.item_name_to_classification[name], self.item_name_to_id[name], self.player)
+
+    def generate_early(self):
+        # Variant per level. Drawn from its own RNG so the stage seeds (and everything else drawn from
+        # self.random) come out exactly as they would without variants.
+        o = self.options
+        num_levels = o.levels.value
+        rng = random.Random(f"APFlowFree variants {self.multiworld.seed} {self.player}")
+        self.level_variants = assign_level_variants(
+            rng, num_levels, o.min_pairs.value, o.max_pairs.value, o.difficulty_curve.current_key,
+            o.puzzle_variants.value, bool(o.combine_variants.value), bool(o.classic_first_level.value))
+        # Unlock items each level needs. Those used on free starting levels are given at the start.
+        self.level_variant_items = {L: (level_items(v) if o.variant_unlock_items.value else [])
+                                    for L, v in self.level_variants.items()}
+        start = min(o.starting_levels.value, num_levels)
+        self.variant_precollected = {n for L in range(1, start + 1) for n in self.level_variant_items[L]}
+        # Room in logic: the level/stage unlocks already pair 1:1 with the checks they open, so every
+        # variant item placed in the pool needs a spare check reachable from the start. That leaves
+        # (checks on the starting levels - 1) of them; the rest start in the inventory. The ones first
+        # needed latest go in the pool.
+        per_level = {1: 1, 2: 2}.get(o.stage_sanity.value, o.stages_per_level.value)
+        room = max(0, start * per_level - 1)
+        first = {}
+        for L in range(1, num_levels + 1):
+            for n in self.level_variant_items[L]:
+                first.setdefault(n, L)
+        later = sorted((n for n in first if n not in self.variant_precollected), key=lambda n: (-first[n], ITEMS_VARIANTS[n]))
+        self.variant_pool_items = sorted(later[:room], key=ITEMS_VARIANTS.get)
+        self.variant_precollected.update(later[room:])
 
     def get_filler_item_name(self) -> str:
         # Used by item links / plando to pad the pool; the default could pick a level unlock.
@@ -115,8 +150,24 @@ class APFlowFreeWorld(World):
 
             extras += ["Flow Bonus"] * (remaining - num_traps)
 
+            # Variant unlock items take filler slots after the draws above, so the trap picks (and the
+            # RNG behind the stage seeds) don't change: plain filler first, then traps, then helpers.
+            for name in self.variant_pool_items:
+                for kind in (["Flow Bonus"], list(ITEMS_TRAPS), list(ITEMS_USEFUL)):
+                    idx = next((i for i in range(len(extras) - 1, -1, -1) if extras[i] in kind), None)
+                    if idx is not None:
+                        extras[idx] = name
+                        break
+                else:
+                    self.variant_precollected.add(name)   # no free slot left: give it at the start
+
             for name in extras:
                 itempool.append(self.create_item(name))
+        else:
+            self.variant_precollected.update(self.variant_pool_items)
+
+        for name in sorted(self.variant_precollected, key=ITEMS_VARIANTS.get):
+            multiworld.push_precollected(self.create_item(name))
 
         # Add the completed pool to the multiworld itempool.
         multiworld.itempool += itempool
@@ -169,4 +220,13 @@ class APFlowFreeWorld(World):
             'death_link': bool(self.options.death_link.value),
             'seeds': seeds
         }
+        # Variants: a table of variant strings plus, per level, an index into it for every stage.
+        # Left out entirely when every level is classic, so such slot data matches older versions.
+        if any(self.level_variants.values()):
+            table = [""] + sorted({v for v in self.level_variants.values() if v},
+                                  key=lambda v: [FLAG_ORDER.index(f) for f in v.split("+")])
+            slot_data['variant_table'] = table
+            slot_data['variants'] = {f"Level {L}": [table.index(v)] * stages_per_level
+                                     for L, v in self.level_variants.items()}
+            slot_data['variant_items'] = bool(self.options.variant_unlock_items.value)
         return slot_data

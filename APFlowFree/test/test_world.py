@@ -3,11 +3,12 @@ import unittest
 
 from BaseClasses import ItemClassification
 from test.bases import WorldTestBase
-from test.general import setup_solo_multiworld
+from test.general import setup_multiworld, setup_solo_multiworld
 from worlds.AutoWorld import AutoWorldRegister
 
 from .. import BOARD_SEEDS
 from ..stage_seeds import pairs_for_level, pick_stage_seeds
+from ..variants import MIN_VARIANT_PAIRS, assign_level_variants, compatible
 
 
 class FlowTestBase(WorldTestBase):
@@ -115,3 +116,187 @@ for _san in (1, 2, 3):
                 "options": {"stage_sanity": _san, "goal": _goal, "starting_levels": _start,
                             "levels": 6, "stages_per_level": 5, "trap_percentage": 30},
             })
+
+
+# ---------------- Variants ----------------
+ALL_VARIANTS = ["Holes", "Walls", "Rectangular", "Hexes", "Warps", "Bridges"]
+
+
+class TestIdsStable(FlowTestBase):
+    def test_existing_ids(self):
+        ids = self.world.item_name_to_id
+        self.assertEqual(ids["Level 2 Stages"], 11002)
+        self.assertEqual(ids["Level 1 Stages"], 10000)   # the stage-sanity table reuses this name
+        self.assertEqual(ids["Level 3 Stages First Half"], 12004)
+        self.assertEqual(ids["Level 2 Stage 1"], 10021)
+        self.assertEqual(ids["Flow Bonus"], 13000)
+        self.assertEqual(ids["Grayscale Trap"], 14004)
+        self.assertEqual(ids["Skip Puzzle"], 15002)
+        locs = self.world.location_name_to_id
+        self.assertEqual(locs["Complete Level 1"], 110001)
+        self.assertEqual(locs["Complete Level 20 Check 2"], 111020)
+        self.assertEqual(locs["Level 20 Stage 20 Complete"], 100399)
+
+    def test_variant_item_band(self):
+        ids = self.world.item_name_to_id
+        band = {ids[n] for n in ("Hex Boards", "Hole Boards", "Rectangular Boards", "Wall Boards",
+                                 "Warp Boards", "Bridge Boards")}
+        self.assertEqual(band, set(range(16001, 16007)))
+        others = {v for k, v in ids.items() if not k.endswith(" Boards")}
+        self.assertFalse(band & others)
+        # Clear of the stage bands proposed on the check-limits card (1_000_000+ and 2_000_000+).
+        self.assertTrue(all(i < 1_000_000 for i in ids.values()))
+
+
+class TestNoVariantsByDefault(FlowTestBase):
+    options = {"levels": 10, "stages_per_level": 5}
+
+    def test_slot_data_unchanged(self):
+        sd = self.world.fill_slot_data()
+        for key in ("variants", "variant_table", "variant_items"):
+            self.assertNotIn(key, sd)
+        pool = [i.name for i in self.multiworld.itempool if i.player == self.player]
+        self.assertFalse([n for n in pool if n.endswith(" Boards")])
+
+
+class TestVariantsLeaveSeedsAlone(FlowTestBase):
+    def test_same_stage_seeds_with_or_without_variants(self):
+        wt = AutoWorldRegister.world_types[self.game]
+        base = {"levels": 10, "stages_per_level": 6, "trap_percentage": 50, "solve_random_pipe_count": 3}
+        plain = setup_multiworld(wt, seed=777, options=base).worlds[1]
+        mixed = setup_multiworld(wt, seed=777, options={**base, "puzzle_variants": ALL_VARIANTS}).worlds[1]
+        self.assertEqual(plain.fill_slot_data()["seeds"], mixed.fill_slot_data()["seeds"])
+        self.assertIn("variants", mixed.fill_slot_data())
+
+    def test_same_seed_same_variants(self):
+        wt = AutoWorldRegister.world_types[self.game]
+        opts = {"levels": 12, "stages_per_level": 3, "puzzle_variants": ALL_VARIANTS, "combine_variants": True}
+        a = setup_multiworld(wt, seed=99, options=opts).worlds[1].fill_slot_data()
+        b = setup_multiworld(wt, seed=99, options=opts).worlds[1].fill_slot_data()
+        c = setup_multiworld(wt, seed=98, options=opts).worlds[1].fill_slot_data()
+        self.assertEqual((a["variant_table"], a["variants"]), (b["variant_table"], b["variants"]))
+        self.assertNotEqual((a["variant_table"], a["variants"]), (c["variant_table"], c["variants"]))
+
+
+class TestVariantPlacement(unittest.TestCase):
+    def test_small_and_first_levels_stay_classic(self):
+        v = assign_level_variants(random.Random(1), 10, 3, 12, "linear", set(ALL_VARIANTS), False, True)
+        for lvl in range(1, 11):
+            pairs = pairs_for_level(lvl, 10, 3, 12, "linear")
+            if lvl == 1 or pairs < MIN_VARIANT_PAIRS:
+                self.assertEqual(v[lvl], "", f"Level {lvl} should be classic")
+            else:
+                self.assertTrue(v[lvl], f"Level {lvl} should have a variant")
+
+    def test_classic_first_off(self):
+        v = assign_level_variants(random.Random(1), 10, 6, 12, "linear", {"Warps"}, False, False)
+        self.assertEqual(v[1], "warps")
+
+    def test_dealt_evenly(self):
+        v = assign_level_variants(random.Random(3), 20, 5, 5, "linear", set(ALL_VARIANTS), False, False)
+        counts = [list(v.values()).count(f) for f in ("hex", "holes", "rect", "walls", "warps", "bridges")]
+        self.assertLessEqual(max(counts) - min(counts), 1)
+
+    def test_deterministic(self):
+        a = assign_level_variants(random.Random(5), 20, 3, 20, "linear", set(ALL_VARIANTS), True, True)
+        self.assertEqual(a, assign_level_variants(random.Random(5), 20, 3, 20, "linear", set(ALL_VARIANTS), True, True))
+
+    def test_combos_compatible(self):
+        for seed in range(30):
+            v = assign_level_variants(random.Random(seed), 20, 5, 12, "linear", set(ALL_VARIANTS), True, False)
+            for s in v.values():
+                parts = s.split("+") if s else []
+                self.assertLessEqual(len(parts), 2)
+                if len(parts) == 2:
+                    self.assertTrue(compatible(*parts), s)
+
+
+class TestVariantItemRules(FlowTestBase):
+    # Two classic starting levels leave room for one variant item in the pool.
+    options = {"stage_sanity": 1, "levels": 6, "stages_per_level": 3, "min_pairs": 3, "max_pairs": 8,
+               "puzzle_variants": ["Hexes"], "starting_levels": 2}
+
+    def test_level_needs_its_variant_item(self):
+        loc = "Complete Level 3"
+        self.collect_by_name("Level 3 Stages")
+        self.assertFalse(self.can_reach_location(loc), "variant level reachable without its item")
+        self.collect_by_name("Hex Boards")
+        self.assertTrue(self.can_reach_location(loc))
+
+    def test_item_in_pool(self):
+        self.assertIn("Hex Boards", [i.name for i in self.multiworld.itempool if i.player == self.player])
+
+    def test_slot_data(self):
+        sd = self.world.fill_slot_data()
+        self.assertEqual(sd["variant_table"], ["", "hex"])
+        self.assertEqual(sd["variants"]["Level 2"], [0, 0, 0])
+        self.assertEqual(sd["variants"]["Level 3"], [1, 1, 1])
+        self.assertTrue(sd["variant_items"])
+
+
+class TestVariantItemOnStartingLevel(FlowTestBase):
+    options = {"stage_sanity": 1, "levels": 5, "stages_per_level": 3, "min_pairs": 5, "max_pairs": 8,
+               "puzzle_variants": ["Hexes"], "classic_first_level": False, "starting_levels": 1}
+
+    def test_given_at_start(self):
+        start = [i.name for i in self.multiworld.precollected_items[self.player]]
+        self.assertIn("Hex Boards", start)
+        self.assertNotIn("Hex Boards", [i.name for i in self.multiworld.itempool if i.player == self.player])
+
+
+class TestVariantItemsSanity2(FlowTestBase):
+    options = {"stage_sanity": 2, "levels": 5, "stages_per_level": 4, "min_pairs": 6, "max_pairs": 9,
+               "puzzle_variants": ["Bridges"], "starting_levels": 1}
+
+    def test_room_for_one_item(self):
+        # Level 1 is classic and gives two checks: room for one item, and Bridges takes it.
+        self.assertIn("Bridge Boards", [i.name for i in self.multiworld.itempool if i.player == self.player])
+
+    def test_level_checks_need_item(self):
+        self.collect_by_name(["Level 3 Stages First Half", "Level 3 Stages Second Half"])
+        for loc in ("Complete Level 3", "Complete Level 3 Check 2"):
+            self.assertFalse(self.can_reach_location(loc), loc)
+        self.collect_by_name("Bridge Boards")
+        for loc in ("Complete Level 3", "Complete Level 3 Check 2"):
+            self.assertTrue(self.can_reach_location(loc), loc)
+
+
+class TestVariantItemsSanity3(FlowTestBase):
+    options = {"stage_sanity": 3, "levels": 4, "stages_per_level": 3, "min_pairs": 6, "max_pairs": 9,
+               "puzzle_variants": ["Warps"], "starting_levels": 1}
+
+    def test_stage_needs_item(self):
+        loc = "Level 2 Stage 2 Complete"
+        self.collect_by_name("Level 2 Stage 2")
+        self.assertFalse(self.can_reach_location(loc))
+        self.collect_by_name("Warp Boards")
+        self.assertTrue(self.can_reach_location(loc))
+
+
+class TestVariantsWithoutItems(FlowTestBase):
+    options = {"levels": 6, "stages_per_level": 3, "min_pairs": 5, "max_pairs": 9,
+               "puzzle_variants": ALL_VARIANTS, "variant_unlock_items": False}
+
+    def test_no_variant_items(self):
+        pool = [i.name for i in self.multiworld.itempool if i.player == self.player]
+        self.assertFalse([n for n in pool if n.endswith(" Boards")])
+        self.assertFalse(self.world.fill_slot_data()["variant_items"])
+
+
+# Full generation (fill + beatability) with every variant on, across sanity x goal x combine.
+for _san in (1, 2, 3):
+    for _goal in (1, 2, 3):
+        for _combine in (False, True):
+            _name = f"TestGenVariants_s{_san}_g{_goal}_c{int(_combine)}"
+            globals()[_name] = type(_name, (FlowTestBase,), {
+                "options": {"stage_sanity": _san, "goal": _goal, "levels": 8, "stages_per_level": 4,
+                            "min_pairs": 3, "max_pairs": 12, "starting_levels": 2, "trap_percentage": 30,
+                            "puzzle_variants": ALL_VARIANTS, "combine_variants": _combine},
+            })
+# Tight pools: so few locations that variant items may have to start in the inventory.
+for _san in (1, 2):
+    _name = f"TestGenVariantsTight_s{_san}"
+    globals()[_name] = type(_name, (FlowTestBase,), {
+        "options": {"stage_sanity": _san, "levels": 3, "stages_per_level": 1, "min_pairs": 6, "max_pairs": 6,
+                    "starting_levels": 1, "classic_first_level": False, "puzzle_variants": ALL_VARIANTS},
+    })

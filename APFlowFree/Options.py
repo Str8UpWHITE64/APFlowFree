@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from Options import Choice, Range, Toggle, DeathLink, PerGameCommonOptions
+from Options import Choice, Range, Toggle, DefaultOnToggle, OptionSet, DeathLink, PerGameCommonOptions
 
 
 class Levels(Range):
@@ -122,6 +122,32 @@ class StartingLevels(Range):
     default = 1
 
 
+class PuzzleVariants(OptionSet):
+    """Board variants to mix in. Each level gets one of the enabled variants, dealt evenly. Levels with
+    fewer than 5 color pairs stay classic (see Classic First Level for Level 1).
+    Holes: some cells are blocked out. Walls: walls between some cells. Rectangular: a wide board.
+    Hexes: hexagonal cells. Warps: pipes can go off one edge and come back on the other.
+    Bridges: cells where two pipes cross.
+    Leave empty for classic boards only."""
+    display_name = "Puzzle Variants"
+    valid_keys = ["Holes", "Walls", "Rectangular", "Hexes", "Warps", "Bridges"]
+    default = frozenset()
+
+class CombineVariants(Toggle):
+    """Let a variant level also get a second, compatible variant (e.g. Holes + Walls, Warps + Rectangular).
+    Hexes only combine with Holes, and Bridges only with Rectangular."""
+    display_name = "Combine Variants"
+
+class ClassicFirstLevel(DefaultOnToggle):
+    """Keep Level 1 classic even when its boards are big enough for a variant."""
+    display_name = "Classic First Level"
+
+class VariantUnlockItems(DefaultOnToggle):
+    """Add an item per variant in use (e.g. "Hex Boards"). A variant level's stages also need that item.
+    Items for variants on starting levels are given at the start."""
+    display_name = "Variant Unlock Items"
+
+
 @dataclass
 class APFlowFreeOptions(PerGameCommonOptions):
     levels: Levels
@@ -137,4 +163,8 @@ class APFlowFreeOptions(PerGameCommonOptions):
     trap_percentage: TrapPercentage
     solve_random_pipe_count: SolveRandomPipeCount
     skip_puzzle_count: SkipPuzzleCount
+    puzzle_variants: PuzzleVariants
+    combine_variants: CombineVariants
+    classic_first_level: ClassicFirstLevel
+    variant_unlock_items: VariantUnlockItems
     death_link: DeathLink

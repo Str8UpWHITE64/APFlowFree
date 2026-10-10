@@ -1,5 +1,5 @@
 from BaseClasses import MultiWorld, ItemClassification
-from worlds.generic.Rules import add_item_rule
+from worlds.generic.Rules import add_item_rule, add_rule
 from .Items import APFlowFreeItem
 import re
 
@@ -47,6 +47,15 @@ def apply_rules(multiworld: MultiWorld, player: int):
                 item_name = f"Level {L} Stage {S}"
                 loc = multiworld.get_location(f"Level {L} Stage {S} Complete", player)
                 loc.access_rule = lambda state, iname=item_name: state.has(iname, player)
+
+    # Variant levels: every location of the level also needs that variant's unlock item(s). On Stage
+    # Sanity 1/2 that includes the level-completion checks, since those need the level's stages done.
+    for loc_name in world.progression_locations:
+        m = re.search(r"Level (\d+)", loc_name)
+        names = world.level_variant_items.get(int(m.group(1))) if m else None
+        if names:
+            add_rule(multiworld.get_location(loc_name, player),
+                     lambda state, n=tuple(names): state.has_all(n, player))
 
     # ---------------------------------------------------------------
     # 2) Victory condition — "Complete All Levels" event location
