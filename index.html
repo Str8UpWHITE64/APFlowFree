@@ -2231,8 +2231,10 @@ const PuzzleGen = (()=>{
   let bgBusy = false;
   let fg = null, bg = null, syncGen = null, workersBroken = false;
   let epoch = 0;               // bumped by clearAll() so in-flight builds don't repopulate
-  // Classic keys keep their old format so boards saved before variants still load.
-  const keyOf = (seed, pairs, variant) => pairs + '|' + seed + (variant ? '|' + variant : '');
+  // Classic keys keep their old format so boards saved before variants still load. Variant keys carry
+  // a build version, bumped whenever variant boards change shape, so stale saved builds never load.
+  const VARIANT_BUILD = 2; // 2: rect boards are landscape
+  const keyOf = (seed, pairs, variant) => pairs + '|' + seed + (variant ? '|' + variant + '|v' + VARIANT_BUILD : '');
   const jobKey = j => keyOf(j.seed, j.pairs, j.variant);
 
   function spawn(){
@@ -2545,10 +2547,11 @@ function recomputeCell(){
     availH = Math.max(180, window.innerHeight - headerH - 24 - 2*12);
   }
 
-  // Fit both sides, and turn a rectangular board when that gives bigger cells. Squares never turn.
+  // Fit both sides. On a phone-sized screen, turn a rectangular board when that gives bigger cells;
+  // desktop windows always show it as built. Squares never turn.
   const fit = (r, c) => Math.floor(Math.min((availW - 2*BOARD_PAD) / c, (availH - 2*BOARD_PAD) / r));
-  const cellByBox = Math.max(fit(rows, cols), fit(cols, rows));
-  VIEW_ROT = fit(cols, rows) > fit(rows, cols);
+  VIEW_ROT = isSmall && window.innerHeight > window.innerWidth && fit(cols, rows) > fit(rows, cols);
+  const cellByBox = VIEW_ROT ? fit(cols, rows) : fit(rows, cols);
   // Bigger min so large boards stay readable (they scroll inside canvas-wrap if it ever overflows);
   // bigger max so small boards fill more of the space.
   CELL = Math.max(30, Math.min(128, cellByBox));
