@@ -43,17 +43,25 @@ function corpus(){
     const pairs = Math.max(3, Math.min(20, Math.round(3 + 17 * ((L - 1) / 19))));
     cases.push({ pairs, seed: `tryout:Level ${L}:${s}` });
   }
+  // Board variants (opt-in, see generate_variant).
+  for (const variant of ['holes', 'rect', 'walls', 'holes+walls', 'holes+rect+walls'])
+    for (let pairs = 2; pairs <= 14; pairs += 3)
+      for (let i = 0; i < 3; i++) cases.push({ pairs, seed: String(100000000 + Math.floor(rnd() * 900000000)), variant });
   return cases;
 }
-const keyOf = c => `${c.pairs}|${c.seed}`;
+// Classic keys are "pairs|seed", variant keys "pairs|seed|variant".
+const keyOf = c => `${c.pairs}|${c.seed}` + (c.variant ? `|${c.variant}` : '');
+const parseKey = k => { const [pairs, seed, variant] = k.split('|'); return variant ? { pairs: Number(pairs), seed, variant } : { pairs: Number(pairs), seed }; };
 
 if (!isMainThread){
   const rng = { n: 0, last: 0 };
   const gen = loadGenerator(rng);
   for (const c of workerData){
     rng.n = 0; rng.last = 0;
-    const p = gen({ seed: c.seed, pairs: c.pairs });
-    const body = JSON.stringify([p.grid, p.start_points, p.rows, p.cols, p.seed, p.solution, rng.n, rng.last]);
+    const p = gen({ seed: c.seed, pairs: c.pairs, variant: c.variant });
+    const fields = [p.grid, p.start_points, p.rows, p.cols, p.seed, p.solution, rng.n, rng.last];
+    if (c.variant) fields.push(p.walls || [], p.variant);
+    const body = JSON.stringify(fields);
     parentPort.postMessage({ key: keyOf(c), hash: crypto.createHash('sha256').update(body).digest('hex').slice(0, 16) });
   }
   return;
@@ -65,7 +73,7 @@ if (!update){
   if (!fs.existsSync(FINGERPRINTS)){ console.error('No fingerprints file. Run with --update once to create it.'); process.exit(1); }
   expected = JSON.parse(fs.readFileSync(FINGERPRINTS, 'utf8'));
 }
-const cases = update ? corpus() : Object.keys(expected).map(k => { const i = k.indexOf('|'); return { pairs: Number(k.slice(0, i)), seed: k.slice(i + 1) }; });
+const cases = update ? corpus() : Object.keys(expected).map(parseKey);
 cases.sort((a, b) => b.pairs - a.pairs); // big boards first so the workers finish together
 
 const threads = Math.max(1, Math.min(cases.length, os.cpus().length - 1));
@@ -96,7 +104,7 @@ function finish(){
   const bad = Object.keys(expected).filter(k => got[k] !== expected[k]);
   if (bad.length){
     console.error(`FAIL: ${bad.length} of ${cases.length} boards differ from the fingerprints (${secs}s):`);
-    for (const k of bad.slice(0, 20)) console.error(`  pairs ${k.replace('|', ', seed "')}"`);
+    for (const k of bad.slice(0, 20)){ const c = parseKey(k); console.error(`  pairs ${c.pairs}, seed "${c.seed}"` + (c.variant ? `, variant ${c.variant}` : '')); }
     process.exitCode = 1;
   } else {
     console.log(`OK: ${cases.length} boards match their fingerprints (${secs}s).`);
