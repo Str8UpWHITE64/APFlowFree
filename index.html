@@ -2781,56 +2781,53 @@ function drawObstacles(){
   ctx.stroke(); ctx.restore();
 }
 
-// Bridges, drawn over the pipes like Flow Free's: two guard rails across the cell, each flat with an
-// arch over the down lane, sized to the pipe. Each arch covers what lies just below its rail, with a
-// thin gap: the top arch domes over the across pipe, the bottom one over the down pipe coming up
-// from below. The down pipe above the bridge ends along the top arch, so it reads as ducking under.
+// Bridges, drawn over the pipes like Flow Free's: a humped deck exactly one pipe wide, edged by two
+// rails that rise and fall together over the down lane. The across pipe fills the deck and follows
+// the hump. The down pipe goes under it: the piece from above stops a thin gap short of the top
+// rail, and the piece from below rises into the space the hump leaves under the deck.
 function drawBridges(cmap, pw, po){
   const lanes = Object.assign({}, STATE.paths);
   if (STATE.active && STATE.current.length > 1) lanes[STATE.active] = STATE.current;
-  const off = CELL * 0.2, rail = Math.max(2, CELL * 0.032);
-  const aw = po / 2 + CELL * 0.045, ah = CELL * 0.13, gap = rail * 0.75 + Math.max(1.5, CELL * 0.025);
+  const rail = Math.max(2, CELL * 0.035), aw = CELL * 0.18, ah = CELL * 0.13, gap = Math.max(1.5, CELL * 0.03);
+  const edge = po / 2 + rail / 2, outer = po / 2 + rail + gap, STEPS = 48;
   for (const k of STATE.bridgeSet){
     const [y, x] = k.split(',').map(Number), x0 = x*CELL, cx = x0 + CELL/2, cy = y*CELL + CELL/2;
-    const top = cy - off, bot = cy + off;
     let across = null, down = null;
     for (const c in lanes){
       const pth = lanes[c], i = pth.findIndex(q => q[0] === y && q[1] === x);
       if (i < 0) continue;
       if (laneAt(pth, i) === 'h') across = c; else down = c;
     }
-    // Arch from left to right on the rail at ry, moved down by dy.
-    const arch = (ry, dy) => ctx.bezierCurveTo(cx - aw*0.45, ry - ah*1.35 + dy, cx + aw*0.45, ry - ah*1.35 + dy, cx + aw, ry + dy);
-    // Region under the arch at ry (moved down by dy), reaching down to yEnd.
-    const under = (ry, dy, yEnd) => { ctx.beginPath(); ctx.moveTo(cx - aw, ry + dy); arch(ry, dy); ctx.lineTo(cx + aw, yEnd); ctx.lineTo(cx - aw, yEnd); ctx.closePath(); };
+    // Deck centre line: flat, then a rounded hump over the down lane. A raised cosine to the power 0.55
+    // gives a full, dome-like top while still meeting the flat parts level, with no corner.
+    // offset(X, d) is d below it. Everything shifts straight up by the same lift, so the rails keep the
+    // same spacing through the hump, like the original's two matching arches.
+    const offset = (X, d) => {
+      const t = (X - cx) / aw;
+      return [X, cy + d - (Math.abs(t) < 1 ? ah * Math.pow((1 + Math.cos(Math.PI * t)) / 2, 0.55) : 0)];
+    };
+    const line = (d, from, to) => { for (let i = 0; i <= STEPS; i++){ const p = offset(from + (to - from) * i / STEPS, d); if (i) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); } };
+    const strip = (d1, d2) => { ctx.beginPath(); line(d1, x0, x0 + CELL);
+      for (let i = STEPS; i >= 0; i--){ const p = offset(x0 + CELL * i / STEPS, d2); ctx.lineTo(p[0], p[1]); } ctx.closePath(); };
     const vpipe = c => { ctx.lineCap = 'butt';
       for (const [lw, col] of [[po, currentTheme.pipeShadow], [pw, cmap[c] || '#fff']]){
         ctx.lineWidth = lw; ctx.strokeStyle = col; ctx.beginPath(); ctx.moveTo(cx, y*CELL); ctx.lineTo(cx, y*CELL + CELL); ctx.stroke(); } };
-    ctx.save();
-    if (down){
-      // Clear the down pipe from the top arch (lifted by the gap) to just past the bottom rail.
-      ctx.fillStyle = currentTheme.canvasBg; ctx.beginPath();
-      ctx.moveTo(cx - aw, top - gap); arch(top, -gap); ctx.lineTo(cx + aw, bot + gap); ctx.lineTo(cx - aw, bot + gap); ctx.closePath(); ctx.fill();
-    }
+    ctx.save(); ctx.lineJoin = 'round';
+    // Clear what the plain pipe drawing put here: the straight across pipe, and the down pipe from the
+    // top rail's outer edge (plus the gap) to the bottom rail's.
+    ctx.fillStyle = currentTheme.canvasBg;
+    if (across) ctx.fillRect(x0, cy - po/2 - 1, CELL, po + 2);
+    if (down){ ctx.save(); ctx.beginPath(); ctx.rect(cx - po/2 - 2, y*CELL, po + 4, CELL); ctx.clip(); strip(-outer, outer); ctx.fill(); ctx.restore(); }
+    // The down pipe from below rises into the space under the hump.
+    if (down){ ctx.save(); ctx.beginPath(); line(outer, x0, x0 + CELL); ctx.lineTo(x0 + CELL, y*CELL + CELL); ctx.lineTo(x0, y*CELL + CELL); ctx.closePath(); ctx.clip(); vpipe(down); ctx.restore(); }
+    // The across pipe fills the deck, rising and falling with it.
     if (across){
-      ctx.lineCap = 'butt';
-      for (const [lw, col] of [[po, currentTheme.pipeShadow], [pw, cmap[across] || '#fff']]){
-        ctx.lineWidth = lw; ctx.strokeStyle = col; ctx.beginPath(); ctx.moveTo(x0, cy); ctx.lineTo(x0 + CELL, cy); ctx.stroke();
-      }
-      // The across pipe fills the dome of the top arch.
-      ctx.save(); under(top, gap, cy); ctx.clip();
-      ctx.fillStyle = cmap[across] || '#fff'; ctx.fillRect(cx - pw/2, top - ah*1.5, pw, cy - top + ah*1.5); ctx.restore();
+      ctx.fillStyle = currentTheme.pipeShadow; strip(-po/2, po/2); ctx.fill();
+      ctx.fillStyle = cmap[across] || '#fff'; strip(-pw/2, pw/2); ctx.fill();
     }
-    // The down pipe comes up from below into the dome of the bottom arch, over the across pipe.
-    if (down){ ctx.save(); under(bot, gap, y*CELL + CELL); ctx.clip(); vpipe(down); ctx.restore(); }
-    ctx.strokeStyle = currentTheme.rail; ctx.lineCap = 'butt'; ctx.lineJoin = 'round';
-    for (const ry of [top, bot]){
-      ctx.lineWidth = rail; ctx.beginPath();
-      ctx.moveTo(x0, ry); ctx.lineTo(cx - aw, ry);
-      ctx.moveTo(cx + aw, ry); ctx.lineTo(x0 + CELL, ry); ctx.stroke();
-      ctx.lineWidth = rail * 1.5; ctx.beginPath();   // the arch is a touch heavier, as in the original
-      ctx.moveTo(cx - aw, ry); arch(ry, 0); ctx.stroke();
-    }
+    // Rails: each one continuous stroke along the deck's edge.
+    ctx.strokeStyle = currentTheme.rail; ctx.lineWidth = rail; ctx.lineCap = 'butt';
+    for (const d of [-edge, edge]){ ctx.beginPath(); line(d, x0, x0 + CELL); ctx.stroke(); }
     ctx.restore();
   }
 }
