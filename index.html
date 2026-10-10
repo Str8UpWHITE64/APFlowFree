@@ -426,25 +426,25 @@
 const PIPE_COLORS = {'1':'#ef4444','2':'#22c55e','3':'#3b82f6','4':'#eab308','5':'#f97316','6':'#a855f7','7':'#ec4899','8':'#06b6d4','9':'#d946ef','a':'#9e792e','b':'#2e9e8b','c':'#8b9e2e','d':'#ad4e1f','e':'#2e829e','f':'#d6a371','g':'#be3759','h':'#1f57ff','i':'#25d0c2','j':'#47b3ff','k':'#bd0fae'};
 const THEMES = {
   'dark-blue': {
-    gridLine:'#2e3444', pipeShadow:'#111826', circleStroke:'#222733', canvasBg:'#0f1320', wall:'#7f8aa6', hole:'#070910',
+    gridLine:'#2e3444', pipeShadow:'#111826', circleStroke:'#222733', canvasBg:'#0f1320', wall:'#7f8aa6', hole:'#070910', deck:'#3b4662', deckEdge:'#1a2030', deckShadow:'rgba(0,0,0,0.75)',
     colorMapping:PIPE_COLORS,
     confettiColors:['#ef4444','#22c55e','#3b82f6','#eab308','#f97316','#a855f7','#ec4899','#14b8a6'],
     logColors:{ progression:'#AF99EF', useful:'#6D8BE8', trap:'#FA8072', filler:'#00EEEE', selfPlayer:'#EE00EE', otherPlayer:'#FAFAD2', location:'#00FF7F' }
   },
   'oled': {
-    gridLine:'#1a1a1a', pipeShadow:'#000000', circleStroke:'#1a1a1a', canvasBg:'#000000', wall:'#6e6e6e', hole:'#000000',
+    gridLine:'#1a1a1a', pipeShadow:'#000000', circleStroke:'#1a1a1a', canvasBg:'#000000', wall:'#6e6e6e', hole:'#000000', deck:'#2c2c2c', deckEdge:'#111111', deckShadow:'rgba(0,0,0,0.95)',
     colorMapping:PIPE_COLORS,
     confettiColors:['#ef4444','#22c55e','#3b82f6','#eab308','#f97316','#a855f7','#ec4899','#14b8a6'],
     logColors:{ progression:'#c4b0ff', useful:'#8aa4ff', trap:'#ff9090', filler:'#33ffff', selfPlayer:'#ff33ff', otherPlayer:'#fffff0', location:'#33ff88' }
   },
   'light': {
-    gridLine:'#c5c0b8', pipeShadow:'#d0ccc4', circleStroke:'#b0a898', canvasBg:'#f5f2ed', wall:'#857a68', hole:'#dcd6cb',
+    gridLine:'#c5c0b8', pipeShadow:'#d0ccc4', circleStroke:'#b0a898', canvasBg:'#f5f2ed', wall:'#857a68', hole:'#dcd6cb', deck:'#fdfbf7', deckEdge:'#cbbfab', deckShadow:'rgba(70,55,30,0.4)',
     colorMapping:PIPE_COLORS,
     confettiColors:['#ef4444','#22c55e','#3b82f6','#eab308','#f97316','#a855f7','#ec4899','#14b8a6'],
     logColors:{ progression:'#7c3aed', useful:'#2563eb', trap:'#dc2626', filler:'#0891b2', selfPlayer:'#c026d3', otherPlayer:'#92400e', location:'#15803d' }
   },
   'white': {
-    gridLine:'#d4d4d4', pipeShadow:'#e0e0e0', circleStroke:'#c0c0c0', canvasBg:'#ffffff', wall:'#8c8c8c', hole:'#e9e9e9',
+    gridLine:'#d4d4d4', pipeShadow:'#e0e0e0', circleStroke:'#c0c0c0', canvasBg:'#ffffff', wall:'#8c8c8c', hole:'#e9e9e9', deck:'#ffffff', deckEdge:'#cdcdcd', deckShadow:'rgba(0,0,0,0.32)',
     colorMapping:PIPE_COLORS,
     confettiColors:['#ef4444','#22c55e','#3b82f6','#eab308','#f97316','#a855f7','#ec4899','#14b8a6'],
     logColors:{ progression:'#7c3aed', useful:'#1d4ed8', trap:'#b91c1c', filler:'#0e7490', selfPlayer:'#a21caf', otherPlayer:'#78350f', location:'#166534' }
@@ -2678,7 +2678,7 @@ function drawGrid(){
   }
   ctx.restore();
   drawObstacles();
-  if (STATE.bridgeSet) drawBridgeDecks();
+  if (STATE.bridgeSet) drawBridgeUnderpasses();
   ctx.lineCap='round';
   const pw = pipeWidth(), po = pipeOutline();
   // Committed paths: underlay + colored stroke
@@ -2700,18 +2700,22 @@ function drawGrid(){
     strokePath(STATE.current, po, currentTheme.pipeShadow);
     strokePath(STATE.current, pw, cmap[STATE.active]||'#fff');
   }
-  // Bridges: the across lane is drawn again on top, so it reads as passing over the down lane.
-  if (STATE.bridgeSet) drawBridgeTops(cmap, pw, po);
-  // Parked pipes: a ring where the line is held, to show it's waiting to be picked up.
+  // Bridges: a raised deck over the down lane, with the across pipe on top of it.
+  if (STATE.bridgeSet) drawBridgeDecks(cmap, pw, po);
+  // Parked pipes: a soft halo, a dashed ring and a capped end mark where the line is held.
   if (STATE.warpMap){
-    ctx.save(); ctx.lineWidth = Math.max(2, Math.round(CELL * 0.08));
     for (const c in STATE.paths){
       if (c === STATE.active) continue;
       const h = parkedHead(c); if (!h) continue;
-      ctx.strokeStyle = cmap[c] || '#fff'; ctx.beginPath();
-      ctx.arc(h[1]*CELL + CELL/2, h[0]*CELL + CELL/2, CELL * 0.3, 0, Math.PI*2); ctx.stroke();
+      const col = cmap[c] || '#fff', cx = h[1]*CELL + CELL/2, cy = h[0]*CELL + CELL/2;
+      ctx.save();
+      ctx.globalAlpha = 0.22; ctx.fillStyle = col; ctx.beginPath(); ctx.arc(cx, cy, CELL * 0.38, 0, Math.PI*2); ctx.fill();
+      ctx.globalAlpha = 1; ctx.strokeStyle = col; ctx.lineWidth = Math.max(2, Math.round(CELL * 0.06));
+      ctx.setLineDash([CELL * 0.11, CELL * 0.07]); ctx.beginPath(); ctx.arc(cx, cy, CELL * 0.38, 0, Math.PI*2); ctx.stroke();
+      ctx.setLineDash([]); ctx.fillStyle = col; ctx.strokeStyle = currentTheme.pipeShadow; ctx.lineWidth = Math.max(1.5, CELL * 0.03);
+      ctx.beginPath(); ctx.arc(cx, cy, pw * 0.85, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+      ctx.restore();
     }
-    ctx.restore();
   }
   // Endpoints (faded during Fog so the player must work from memory; pipes stay visible)
   const showLabels = colorblindLabels && !(Date.now() < GRAY_UNTIL);
@@ -2778,32 +2782,46 @@ function drawObstacles(){
 }
 
 // Bridge deck: rails along the across lane, in the barrier colour, under the pipes.
-function drawBridgeDecks(){
-  ctx.save(); ctx.strokeStyle = currentTheme.wall; ctx.lineWidth = Math.max(2, Math.round(CELL * 0.07)); ctx.lineCap = 'round';
-  const off = pipeOutline() / 2 + Math.max(3, CELL * 0.08);
-  ctx.beginPath();
-  for (const k of STATE.bridgeSet){
-    const [y, x] = k.split(',').map(Number), cy = y*CELL + CELL/2;
-    for (const d of [-off, off]){ ctx.moveTo(x*CELL + CELL*0.08, cy + d); ctx.lineTo((x+1)*CELL - CELL*0.08, cy + d); }
-  }
-  ctx.stroke(); ctx.restore();
+// Bridges, in two passes around the pipes. Under the pipes: a sunken channel for the down lane, so
+// an empty bridge already shows a way through underneath. Over the pipes: a raised deck with rails
+// and a drop shadow that hides the down pipe where it ducks under, then the across pipe on the deck.
+function bridgeCells(){ return Array.from(STATE.bridgeSet, k => k.split(',').map(Number)); }
+function drawBridgeUnderpasses(){
+  ctx.save(); ctx.fillStyle = currentTheme.hole;
+  const w = pipeOutline() + CELL * 0.1;
+  for (const [y, x] of bridgeCells()) ctx.fillRect(x*CELL + CELL/2 - w/2, y*CELL + 2, w, CELL - 4);
+  ctx.restore();
 }
-function drawBridgeTops(cmap, pw, po){
+function drawBridgeDecks(cmap, pw, po){
   const lanes = Object.assign({}, STATE.paths);
   if (STATE.active && STATE.current.length > 1) lanes[STATE.active] = STATE.current;
-  ctx.save(); ctx.lineCap = 'butt';
-  for (const k of STATE.bridgeSet){
-    const [y, x] = k.split(',').map(Number);
+  const over = CELL * 0.1, dh = Math.max(po + CELL * 0.28, CELL * 0.56), edge = CELL * 0.07, rail = Math.max(2, Math.round(CELL * 0.06));
+  const slab = (x0, y0, w, h) => { ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(x0, y0, w, h, CELL * 0.08); else ctx.rect(x0, y0, w, h); ctx.fill(); };
+  for (const [y, x] of bridgeCells()){
+    const x0 = x*CELL - over, w = CELL + 2*over, cy = y*CELL + CELL/2, y0 = cy - dh/2;
+    ctx.save();
+    // Raised deck: a side face with a soft shadow all round (the down pipe darkens as it ducks
+    // under), then the top face.
+    ctx.shadowColor = currentTheme.deckShadow; ctx.shadowBlur = CELL * 0.2; ctx.shadowOffsetY = CELL * 0.04;
+    ctx.fillStyle = currentTheme.deckEdge; slab(x0, y0 + edge, w, dh);
+    ctx.shadowColor = 'transparent';
+    ctx.fillStyle = currentTheme.deck; slab(x0, y0, w, dh);
+    // Rails along both edges, with posts at the ends.
+    ctx.strokeStyle = currentTheme.wall; ctx.lineWidth = rail; ctx.lineCap = 'round'; ctx.beginPath();
+    for (const ry of [y0 + rail/2, y0 + dh - rail/2]){ ctx.moveTo(x0 + rail, ry); ctx.lineTo(x0 + w - rail, ry); }
+    for (const rx of [x0 + rail, x0 + w - rail]){ ctx.moveTo(rx, y0 + rail/2); ctx.lineTo(rx, y0 + dh - rail/2); }
+    ctx.stroke();
+    // The across pipe rides on the deck.
+    ctx.lineCap = 'butt';
     for (const c in lanes){
-      const p = lanes[c], i = p.findIndex(q => q[0] === y && q[1] === x);
-      if (i < 0 || laneAt(p, i) !== 'h') continue;
-      const cy = y*CELL + CELL/2;
-      for (const [w, col] of [[po, currentTheme.pipeShadow], [pw, cmap[c] || '#fff']]){
-        ctx.lineWidth = w; ctx.strokeStyle = col; ctx.beginPath(); ctx.moveTo(x*CELL, cy); ctx.lineTo((x+1)*CELL, cy); ctx.stroke();
+      const pth = lanes[c], i = pth.findIndex(q => q[0] === y && q[1] === x);
+      if (i < 0 || laneAt(pth, i) !== 'h') continue;
+      for (const [lw, col] of [[po, currentTheme.pipeShadow], [pw, cmap[c] || '#fff']]){
+        ctx.lineWidth = lw; ctx.strokeStyle = col; ctx.beginPath(); ctx.moveTo(x0, cy); ctx.lineTo(x0 + w, cy); ctx.stroke();
       }
     }
+    ctx.restore();
   }
-  ctx.restore();
 }
 function hexPath(r, c){
   const [cx, cy] = hexCenter(r, c); ctx.beginPath();
