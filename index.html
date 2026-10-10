@@ -162,6 +162,8 @@
       justify-self:center;
       overflow:auto; max-width:100%; max-height:calc(100vh - 96px);
     }
+    /* Rectangular boards: don't stretch to the sidebar's height, so the frame hugs the board. */
+    .canvas-wrap.fit-board{ align-self:start }
     canvas{ background:var(--canvas-bg); border-radius:12px; display:block }
     #board{ z-index:2; touch-action:none; position:relative }
     #confetti{ background:transparent !important; border-radius:0 !important; box-shadow:none !important; position:absolute; top:0; left:0; pointer-events:none; touch-action:auto; z-index:3 }
@@ -2520,6 +2522,7 @@ function recomputeCell(){
   if(!STATE.puzzle) return;
   const rows = STATE.puzzle.rows, cols = STATE.puzzle.cols;
   const wrap = document.getElementById('canvasWrap');
+  wrap.classList.toggle('fit-board', rows !== cols);
   const gameWrap = wrap.closest('.game-wrap');
   const header = document.querySelector('header');
   const headerH = header.offsetHeight || 0;
