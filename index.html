@@ -3414,9 +3414,13 @@ function warpDrag(row, col){
 }
 // Parked pipes (warp boards): an unfinished line held at the cell where it last came out of a
 // tunnel. It blocks other colours like any line, but never counts as connected.
+// Only a real tunnel link counts: a hex diagonal step isn't one.
 function lastWarpIndex(path){
-  for (let i = path.length - 1; i > 0; i--)
-    if (Math.abs(path[i][0] - path[i-1][0]) + Math.abs(path[i][1] - path[i-1][1]) !== 1) return i;
+  if (!STATE.warpMap) return -1;
+  for (let i = path.length - 1; i > 0; i--){
+    const [y1, x1] = path[i-1], [y2, x2] = path[i];
+    if (Math.abs(y2 - y1) + Math.abs(x2 - x1) !== 1 && isWarpStep(y1, x1, y2, x2)) return i;
+  }
   return -1;
 }
 function parkedHead(color){
