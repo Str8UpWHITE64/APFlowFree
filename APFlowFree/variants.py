@@ -78,3 +78,117 @@ def assign_level_variants(rng, num_levels, min_pairs, max_pairs, curve, enabled,
 def level_items(variant):
     """Unlock items a level of this variant needs."""
     return [VARIANT_ITEM_NAMES[f] for f in variant.split("+") if f]
+
+
+def bonus_names(level, count):
+    return [f"Level {level} Bonus"] + [f"Level {level} Bonus {i}" for i in range(2, count + 1)]
+
+
+def plan_variant_pool(level_items, start, tokens_per_level, bonus_levels, precollected, candidates, rng,
+                      start_checks=None, token_name=None):
+    """Decide which variant items can sit in the multiworld, and exactly where.
+
+    A step-by-step walk through the fill: each item placed needs a location that is already reachable,
+    and each item placed opens more of them. Every non-starting level has `tokens_per_level` unlock
+    items (and as many checks); the level's bonus checks (counts in bonus_levels) are sent on the first
+    solve, so the first unlock item opens them. A variant level's own checks and its bonus checks all
+    need its variant items. Variant items go in bonus checks or in the checks of a starting level
+    (start_checks: {level: [location names]}); unlock items take ordinary checks first. With token_name
+    (level, n) -> item name, the unlock items that the walk puts in a starting or bonus check are
+    pinned there too: those early spots are so few that a random fill sometimes strands the chain. An item is kept only when the walk can still place everything; `candidates` are tried in order.
+    The bonus check each kept item sits in is picked with rng from those free at that point in the walk.
+    (The world places them there itself: left to the random fill, a chain this tight often dead-ends.)
+
+    level_items: {level: [variant item names]}; precollected: names already in the starting inventory.
+    Returns (kept names, names that start in the inventory instead, {item name: location name}) for the
+    kept variant items and the pinned unlock items.
+    """
+    levels = sorted(level_items)
+    per = tokens_per_level
+    # Levels needing two variant items make the chain much harder for the fill, so keep spare checks then.
+    slack = 3 if any(len(v) > 1 for v in level_items.values()) else 1
+
+    def walk(pool, pick):
+        held = set(precollected) | (set(candidates) - set(pool))   # the ones not kept start in the inventory
+        pool_left = set(pool)
+        k = {L: 0 for L in levels if L > start}          # unlock items held per level
+        tokens_left = sum(per for L in levels if L > start)
+        used = set()
+        where = {}
+        start_checks_ = start_checks or {}
+
+        def ok(L):
+            return all(n in held for n in level_items[L])
+
+        def checks(L):
+            return (per if L <= start else k[L]) if ok(L) else 0
+
+        def bonus(L):
+            return bonus_levels.get(L, 0) if ok(L) and (L <= start or k[L] >= 1) else 0
+
+        def free_b_names():
+            return [n for L in levels if bonus(L) for n in bonus_names(L, bonus(L)) if n not in used]
+
+        def free_start_names():
+            return [n for L in levels if L <= start and ok(L) for n in start_checks_.get(L, []) if n not in used]
+
+        free_c = sum(checks(L) for L in levels)       # ordinary checks reachable and still empty
+        while tokens_left or pool_left:
+            fb = free_b_names()
+            fs = free_start_names()[:max(free_c, 0)]
+            best = None   # (gain, kind, key)
+            for L in k:
+                if k[L] < per:
+                    before = (checks(L), bonus(L))
+                    k[L] += 1
+                    after = (checks(L), bonus(L))
+                    k[L] -= 1
+                    gain = (after[0] - before[0], after[1] - before[1])
+                    if best is None or sum(gain) > sum(best[0]):
+                        best = (gain, "token", L)
+            if len(fb) + len(fs) >= (slack if len(pool_left) > 1 else 1):
+                for n in sorted(pool_left):
+                    before = [(checks(L), bonus(L)) for L in levels if n in level_items[L]]
+                    held.add(n)
+                    after = [(checks(L), bonus(L)) for L in levels if n in level_items[L]]
+                    held.discard(n)
+                    gain = (sum(a[0] - b[0] for a, b in zip(after, before)),
+                            sum(a[1] - b[1] for a, b in zip(after, before)))
+                    if best is None or sum(gain) > sum(best[0]):
+                        best = (gain, "item", n)
+            if best is None or (best[1] == "token" and free_c + len(fb) <= 0):
+                return None
+            _, kind, key = best
+            if kind == "token":
+                k[key] += 1
+                tokens_left -= 1
+                slot = None
+                if free_c > 0:
+                    free_c -= 1
+                    if fs:
+                        slot = fs[0]   # unlock items take the starting checks first
+                elif fb:
+                    slot = fb[0]
+                if slot is not None:
+                    used.add(slot)
+                    if token_name:
+                        where[token_name(key, k[key])] = slot   # pinned: the early chain has no room to improvise
+            else:
+                slot = pick(fs + fb)
+                used.add(slot)
+                if slot in fs:
+                    free_c -= 1
+                where[key] = slot
+                held.add(key)
+                pool_left.discard(key)
+            free_c += best[0][0]   # ordinary checks the step opened
+        return where
+
+    kept, rest = [], []
+    for name in candidates:
+        if walk(kept + [name], lambda choices: choices[-1]) is not None:
+            kept.append(name)
+        else:
+            rest.append(name)
+    where = walk(kept, lambda choices: rng.choice(choices)) if kept else {}
+    return kept, rest, where

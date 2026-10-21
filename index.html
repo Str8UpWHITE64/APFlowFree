@@ -1416,6 +1416,23 @@ function sendLocationChecks(ids){
   if (fresh.length > LOG_NAMES){ const more = `Checked ${fresh.length - LOG_NAMES} more locations`; hubLog(more); playerLog(more); }
 }
 
+// Variant levels have bonus checks ("Level N Bonus", plus "Level N Bonus 2" on a level with two variants).
+// They are sent on the level's first solved stage. Stages that were only auto-completed because their check
+// was collected don't count, and the bonuses never count toward the goal (goalProgress ignores them).
+function levelBonusIds(levelName){
+  const m = String(levelName).match(/Level\s+(\d+)/i);
+  const count = m ? Number((slot_data.bonus_levels || {})[m[1]] || 0) : 0;
+  if (!count) return [];
+  const cells = Object.values((getProgress(currentSlot) || {})[levelName] || {});
+  if (!cells.some(c => cellRank(c) >= 2)) return [];
+  const out = [];
+  for (let i = 1; i <= count; i++){
+    const id = locIdByName(i === 1 ? `Level ${m[1]} Bonus` : `Level ${m[1]} Bonus ${i}`);
+    if (id != null) out.push(id);
+  }
+  return out;
+}
+
 function locationsToSendAfterStage(levelName, stageIdx0){
   const { stagesPer } = getLevelInfo();
   const sanity = getStageSanity();
@@ -1458,6 +1475,7 @@ function locationsToSendAfterStage(levelName, stageIdx0){
     }
   }
 
+  out.push(...levelBonusIds(levelName));
   return out;
 }
 function sendStatusUpdate(status=30){
@@ -1562,6 +1580,7 @@ function resendAllFulfilledChecks(){
         if (id != null) pending.push(id);
       }
     }
+    pending.push(...levelBonusIds(levelName));
   }
 
   if (pending.length){

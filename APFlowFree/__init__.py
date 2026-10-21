@@ -2,12 +2,12 @@ import random
 
 from worlds.AutoWorld import World
 from .Items import ITEMS, ITEMS_B, ITEMS_C, ITEMS_FILLER, ITEMS_TRAPS, ITEMS_USEFUL, ITEMS_VARIANTS, APFlowFreeItem
-from .Locations import MAIN_LEVEL_COMPLETION_DICT, SECONDARY_LEVEL_COMPLETION_DICT, INDIVIDUAL_STAGE_COMPLETION_DICT
+from .Locations import MAIN_LEVEL_COMPLETION_DICT, SECONDARY_LEVEL_COMPLETION_DICT, INDIVIDUAL_STAGE_COMPLETION_DICT, BONUS_LOCATION_DICT
 from .Options import APFlowFreeOptions
 from .Rules import apply_rules
 from .board_seed_list import BOARD_SEEDS as _BOARD_SEED_LIST
 from .stage_seeds import pick_stage_seeds
-from .variants import FLAG_ORDER, assign_level_variants, level_items
+from .variants import FLAG_ORDER, assign_level_variants, level_items, plan_variant_pool
 
 BOARD_SEEDS = {int(k): v for k, v in _BOARD_SEED_LIST.items()}
 
@@ -30,6 +30,7 @@ class APFlowFreeWorld(World):
     location_name_to_id = {name: data for name, data in MAIN_LEVEL_COMPLETION_DICT.items()}
     location_name_to_id.update({name: data for name, data in SECONDARY_LEVEL_COMPLETION_DICT.items()})
     location_name_to_id.update({name: data for name, data in INDIVIDUAL_STAGE_COMPLETION_DICT.items()})
+    location_name_to_id.update(BONUS_LOCATION_DICT)
 
     # Classification comes from the item tables, so items created by name alone (start inventory,
     # plando, item links) still carry the right classification — a level unlock is always progression.
@@ -65,19 +66,35 @@ class APFlowFreeWorld(World):
                                     for L, v in self.level_variants.items()}
         start = min(o.starting_levels.value, num_levels)
         self.variant_precollected = {n for L in range(1, start + 1) for n in self.level_variant_items[L]}
-        # Room in logic: the level/stage unlocks already pair 1:1 with the checks they open, so every
-        # variant item placed in the pool needs a spare check reachable from the start. That leaves
-        # (checks on the starting levels - 1) of them; the rest start in the inventory. The ones first
-        # needed latest go in the pool.
+        # A "Level N Bonus" check for every variant level (two for a level with two variants), sent on
+        # the first solve in the level, so the variant items always have somewhere to go.
+        self.bonus_levels = {L: len(names) for L, names in self.level_variant_items.items() if names}
+        # Which variant items fit in the multiworld: plan_variant_pool walks the fill to check each has a
+        # reachable bonus check to sit in, and picks that check. The ones first needed latest are tried
+        # first; any that don't fit start in the inventory. Own RNG again, so seeds are untouched.
         per_level = {1: 1, 2: 2}.get(o.stage_sanity.value, o.stages_per_level.value)
-        room = max(0, start * per_level - 1)
         first = {}
         for L in range(1, num_levels + 1):
             for n in self.level_variant_items[L]:
                 first.setdefault(n, L)
         later = sorted((n for n in first if n not in self.variant_precollected), key=lambda n: (-first[n], ITEMS_VARIANTS[n]))
-        self.variant_pool_items = sorted(later[:room], key=ITEMS_VARIANTS.get)
-        self.variant_precollected.update(later[room:])
+        sanity = o.stage_sanity.value
+        token_name = (lambda L, i: f"Level {L} Stages") if sanity == 1 else (
+            (lambda L, i: f"Level {L} Stages {'First' if i == 1 else 'Second'} Half") if sanity == 2 else
+            (lambda L, i: f"Level {L} Stage {i}"))
+        stages = o.stages_per_level.value
+        start_checks = {L: ([f"Complete Level {L}"] if sanity == 1 else
+                            [f"Complete Level {L}", f"Complete Level {L} Check 2"] if sanity == 2 else
+                            [f"Level {L} Stage {S} Complete" for S in range(1, stages + 1)])
+                        for L in range(1, start + 1)}
+        pool, rest, all_locks = plan_variant_pool(
+            self.level_variant_items, start, per_level, self.bonus_levels, self.variant_precollected, later,
+            random.Random(f"APFlowFree variant bonus {self.multiworld.seed} {self.player}"), start_checks,
+            token_name)
+        self.variant_pool_items = sorted(pool, key=ITEMS_VARIANTS.get)
+        self.variant_locks = {n: loc for n, loc in all_locks.items() if n in ITEMS_VARIANTS}
+        self.pinned_tokens = {n: loc for n, loc in all_locks.items() if n not in ITEMS_VARIANTS}
+        self.variant_precollected.update(rest)
 
     def get_filler_item_name(self) -> str:
         # Used by item links / plando to pad the pool; the default could pick a level unlock.
@@ -112,10 +129,11 @@ class APFlowFreeWorld(World):
                     selected_names.append(f"Level {i} Stage {j}")
 
         # Create the base item pool using the defined stage items.
-        itempool = [self.create_item(name) for name in selected_names]
+        itempool = [self.create_item(name) for name in selected_names if name not in self.pinned_tokens]
 
         # Determine how many progression locations were generated in Regions.py.
         progression_count = len(multiworld.worlds[player].progression_locations) - 1
+        pinned = len(self.pinned_tokens)   # unlock items already placed in a check; they still count below
 
         # Fill the remaining (non-progression) slots. Everything replaces filler 1:1, so the total
         # item count always equals the fillable-location count (no FillError).
@@ -124,9 +142,11 @@ class APFlowFreeWorld(World):
         #      for 10 solve + 15 skip in a 20-slot pool -> 40%/60% -> 8 solve + 12 skip).
         #   2. Traps take a percentage of the filler that REMAINS after useful items.
         #   3. "Flow Bonus" filler takes whatever is left.
-        filler_needed = progression_count - len(itempool)
-        if filler_needed > 0:
+        filler_needed = progression_count - len(itempool) - pinned
+        n_bonus = len(self.bonus_locations)
+        if filler_needed > 0 or n_bonus:
             extras = []
+            filler_needed = max(filler_needed, 0)
 
             req_solve = self.options.solve_random_pipe_count.value
             req_skip = self.options.skip_puzzle_count.value
@@ -149,22 +169,22 @@ class APFlowFreeWorld(World):
                 extras.append(self.random.choice(trap_names))
 
             extras += ["Flow Bonus"] * (remaining - num_traps)
-
-            # Variant unlock items take filler slots after the draws above, so the trap picks (and the
-            # RNG behind the stage seeds) don't change: plain filler first, then traps, then helpers.
-            for name in self.variant_pool_items:
-                for kind in (["Flow Bonus"], list(ITEMS_TRAPS), list(ITEMS_USEFUL)):
-                    idx = next((i for i in range(len(extras) - 1, -1, -1) if extras[i] in kind), None)
-                    if idx is not None:
-                        extras[idx] = name
-                        break
-                else:
-                    self.variant_precollected.add(name)   # no free slot left: give it at the start
+            # The bonus checks add plain filler on top, after every draw above, so the trap picks (and
+            # the stage seeds behind them) match a world without bonus checks.
+            extras += ["Flow Bonus"] * max(0, n_bonus - len(self.variant_locks))
+            # Items locked into ordinary checks (beyond the bonus checks) use up filler slots instead.
+            excess = max(0, len(self.variant_locks) - n_bonus)
+            if excess:
+                del extras[len(extras) - excess:]
 
             for name in extras:
                 itempool.append(self.create_item(name))
-        else:
-            self.variant_precollected.update(self.variant_pool_items)
+
+        # Variant unlock items (and the few unlock items pinned in the early checks) sit where the planner chose.
+        for name, loc in sorted(self.pinned_tokens.items()):
+            multiworld.get_location(loc, player).place_locked_item(self.create_item(name))
+        for name, loc in sorted(self.variant_locks.items(), key=lambda kv: ITEMS_VARIANTS[kv[0]]):
+            multiworld.get_location(loc, player).place_locked_item(self.create_item(name))
 
         for name in sorted(self.variant_precollected, key=ITEMS_VARIANTS.get):
             multiworld.push_precollected(self.create_item(name))
@@ -229,4 +249,6 @@ class APFlowFreeWorld(World):
             slot_data['variants'] = {f"Level {L}": [table.index(v)] * stages_per_level
                                      for L, v in self.level_variants.items()}
             slot_data['variant_items'] = bool(self.options.variant_unlock_items.value)
+            if self.bonus_levels:
+                slot_data['bonus_levels'] = {str(L): n for L, n in sorted(self.bonus_levels.items())}
         return slot_data

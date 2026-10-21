@@ -38,7 +38,16 @@ def build_individual_locations(max_levels=MAX_LEVELS, max_stages=MAX_STAGES):
     return locs
 
 
+def build_bonus_locations(max_levels=MAX_LEVELS):
+    """One 'Level N Bonus' check per variant level (own band, clear of every other id)."""
+    locs = {f"Level {lvl} Bonus": 3_000_000 + lvl for lvl in range(1, max_levels + 1)}
+    for lvl in range(1, max_levels + 1):   # a level with two variants (Combine Variants) gets a second
+        locs[f"Level {lvl} Bonus 2"] = 3_001_000 + lvl
+    return locs
+
+
 # Pre-build the dicts so they can be imported as module-level constants
 MAIN_LEVEL_COMPLETION_DICT: Dict[str, int] = build_main_locations()
 SECONDARY_LEVEL_COMPLETION_DICT: Dict[str, int] = build_secondary_locations()
 INDIVIDUAL_STAGE_COMPLETION_DICT: Dict[str, int] = build_individual_locations()
+BONUS_LOCATION_DICT: Dict[str, int] = build_bonus_locations()

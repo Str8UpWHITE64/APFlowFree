@@ -57,6 +57,22 @@ def apply_rules(multiworld: MultiWorld, player: int):
             add_rule(multiworld.get_location(loc_name, player),
                      lambda state, n=tuple(names): state.has_all(n, player))
 
+    # Bonus checks: one per variant level (two with a combined variant), sent on the first solved stage
+    # of the level, so they need the level open and its variant items. Not part of the goal.
+    for loc_name in world.bonus_locations:
+        L = int(re.search(r"Level (\d+)", loc_name).group(1))
+        if L <= starting_levels:
+            opening = ()
+        elif stage_sanity == 1:
+            opening = (f"Level {L} Stages",)
+        elif stage_sanity == 2:
+            opening = (f"Level {L} Stages First Half",)
+        else:
+            opening = tuple(f"Level {L} Stage {S}" for S in range(1, num_stages + 1))
+        need = tuple(world.level_variant_items[L])
+        multiworld.get_location(loc_name, player).access_rule = (
+            lambda state, n=opening, v=need: (not n or state.has_any(n, player)) and state.has_all(v, player))
+
     # ---------------------------------------------------------------
     # 2) Victory condition — "Complete All Levels" event location
     # ---------------------------------------------------------------
@@ -136,6 +152,15 @@ def apply_rules(multiworld: MultiWorld, player: int):
             loc,
             lambda it, iname=item_name: not (it.player == player and it.name == iname)
         )
+
+    for loc_name in world.bonus_locations:
+        L = int(re.search(r"Level (\d+)", loc_name).group(1))
+        if L > starting_levels:
+            if stage_sanity == 3:
+                for S in range(1, num_stages + 1):
+                    _forbid_item_at_location(f"Level {L} Stage {S}", loc_name)
+            else:
+                _forbid_item_at_location(f"Level {L} Stages" if stage_sanity == 1 else f"Level {L} Stages First Half", loc_name)
 
     if stage_sanity == 1:
         for L in range(starting_levels + 1, num_levels + 1):
