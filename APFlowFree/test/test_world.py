@@ -1,4 +1,5 @@
 import random
+import re
 import unittest
 
 from BaseClasses import ItemClassification
@@ -144,8 +145,78 @@ class TestIdsStable(FlowTestBase):
         self.assertEqual(band, set(range(16001, 16007)))
         others = {v for k, v in ids.items() if not k.endswith(" Boards")}
         self.assertFalse(band & others)
-        # Clear of the stage bands proposed on the check-limits card (1_000_000+ and 2_000_000+).
-        self.assertTrue(all(i < 1_000_000 for i in ids.values()))
+        # Everything outside the stage bands (1_000_000+ and 2_000_000+) stays below them.
+        stage_item = re.compile(r"Level \d+ Stage \d+$")
+        self.assertTrue(all(i < 1_000_000 for k, i in ids.items() if not stage_item.match(k)))
+
+
+class TestRaisedCaps(FlowTestBase):
+    """50 levels x 100 stages, with every id that existed before the caps went up left alone."""
+
+    def test_option_caps(self):
+        self.assertEqual(self.world.options.levels.range_end, 50)
+        self.assertEqual(self.world.options.stages_per_level.range_end, 100)
+        self.assertEqual(self.world.options.starting_levels.range_end, 50)
+
+    def test_legacy_ids_unchanged(self):
+        # The original formulas, written out again here on purpose.
+        items = self.world.item_name_to_id
+        locs = self.world.location_name_to_id
+        for lvl in range(1, 21):
+            if lvl > 1:   # "Level 1 Stages" is 10000 in the name table (shared with stage sanity 3)
+                self.assertEqual(items[f"Level {lvl} Stages"], 11000 + lvl)
+            self.assertEqual(items[f"Level {lvl} Stages First Half"], 12000 + (lvl - 1) * 2)
+            self.assertEqual(items[f"Level {lvl} Stages Second Half"], 12000 + (lvl - 1) * 2 + 1)
+            self.assertEqual(locs[f"Complete Level {lvl}"], 110000 + lvl)
+            self.assertEqual(locs[f"Complete Level {lvl} Check 2"], 111000 + lvl)
+            for stg in range(1, 21):
+                self.assertEqual(locs[f"Level {lvl} Stage {stg} Complete"], 100000 + (lvl - 1) * 20 + (stg - 1))
+                if lvl >= 2:
+                    self.assertEqual(items[f"Level {lvl} Stage {stg}"], 10000 + (lvl - 1) * 20 + stg)
+
+    def test_new_bands(self):
+        items = self.world.item_name_to_id
+        locs = self.world.location_name_to_id
+        self.assertEqual(items["Level 21 Stage 1"], 1_000_000 + 21 * 1000 + 1)
+        self.assertEqual(items["Level 2 Stage 21"], 1_000_000 + 2 * 1000 + 21)
+        self.assertEqual(items["Level 50 Stage 100"], 1_050_100)
+        self.assertEqual(locs["Level 21 Stage 1 Complete"], 2_000_000 + 21 * 1000 + 1)
+        self.assertEqual(locs["Level 2 Stage 21 Complete"], 2_002_021)
+        self.assertEqual(locs["Level 50 Stage 100 Complete"], 2_050_100)
+        self.assertEqual(locs["Complete Level 50"], 110050)
+        self.assertEqual(locs["Complete Level 50 Check 2"], 111050)
+        self.assertEqual(items["Level 50 Stages"], 11050)
+        self.assertEqual(items["Level 50 Stages Second Half"], 12099)
+
+    def test_no_collisions_and_counts(self):
+        items = self.world.item_name_to_id
+        locs = self.world.location_name_to_id
+        self.assertEqual(len(set(items.values())), len(items))
+        self.assertEqual(len(set(locs.values())), len(locs))
+        # 49 levels (2-50) x 100 stage items, 50 level items ("Level 1 Stages" is shared with the
+        # stage-sanity table), 100 half items, 1 filler, 4 traps, 2 helpers, 6 variants
+        self.assertEqual(len(items), 49 * 100 + 50 + 100 + 1 + 4 + 2 + 6)
+        self.assertEqual(len(locs), 50 * 100 + 50 + 50)
+
+    def test_lookup_tables_are_complete(self):
+        self.assertIn("Level 50 Stage 100", self.world.item_name_to_id)
+        self.assertNotIn("Level 51 Stage 1", self.world.item_name_to_id)
+        self.assertNotIn("Level 1 Stage 1", self.world.item_name_to_id)
+
+
+class TestStageSeedsUnchanged(unittest.TestCase):
+    def test_golden_digests(self):
+        import hashlib
+        import json
+        # Taken from the code before the caps changed; any edit to how seeds are drawn breaks these.
+        for args, want in (
+            ((7, 20, 20, 3, 12, "linear"), "1bed886ab9141f04"),
+            ((99, 10, 10, 3, 12, "gentle"), "e786d1b2094afdb4"),
+            ((5, 20, 20, 3, 20, "steep"), "4564b9cdca8636ea"),
+        ):
+            seeds = pick_stage_seeds(random.Random(args[0]), *args[1:], BOARD_SEEDS)
+            got = hashlib.sha256(json.dumps(seeds, sort_keys=True).encode()).hexdigest()[:16]
+            self.assertEqual(got, want, args)
 
 
 class TestNoVariantsByDefault(FlowTestBase):
@@ -300,3 +371,31 @@ for _san in (1, 2):
         "options": {"stage_sanity": _san, "levels": 3, "stages_per_level": 1, "min_pairs": 6, "max_pairs": 6,
                     "starting_levels": 1, "classic_first_level": False, "puzzle_variants": ALL_VARIANTS},
     })
+
+
+def _make_goal_rule_test(san, variants):
+    def check(self):
+        # Goal 1: victory is reachable exactly when every location is, whichever one item is missing.
+        from BaseClasses import CollectionState
+        locs = [l for l in self.world.progression_locations if l != "Complete All Levels"]
+        pool = [i for i in self.multiworld.itempool if i.player == self.player]
+        for skip in [None] + sorted({i.name for i in pool if i.advancement}):
+            state = CollectionState(self.multiworld)
+            for it in pool:
+                if it.name != skip:
+                    state.collect(it, True)
+            want = all(state.can_reach(l, "Location", self.player) for l in locs)
+            self.assertEqual(state.can_reach("Complete All Levels", "Location", self.player), want, skip)
+            if skip is None:
+                self.assertTrue(want)
+    name = f"TestGoalRuleAllLocs_s{san}_{'var' if variants else 'plain'}"
+    globals()[name] = type(name, (FlowTestBase,), {
+        "options": {"stage_sanity": san, "levels": 6, "stages_per_level": 4, "starting_levels": 2,
+                    "min_pairs": 5, "max_pairs": 12, "puzzle_variants": variants, "classic_first_level": False},
+        "test_goal_rule_equivalence": check,
+    })
+
+
+for _san in (1, 2, 3):
+    _make_goal_rule_test(_san, set())
+    _make_goal_rule_test(_san, {"Holes", "Hexes", "Warps"})

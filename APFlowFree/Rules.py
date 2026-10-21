@@ -92,9 +92,30 @@ def apply_rules(multiworld: MultiWorld, player: int):
     else:
         required = list(all_locs)
 
-    complete_all_loc.access_rule = lambda state: all(
-        state.can_reach(loc, "Location", player) for loc in required
-    )
+    # Every location sits in an always-reachable region, and its access rule is just "has these items"
+    # (its level/stage unlock plus the level's variant unlock items). So "can reach every required
+    # location" is the same as "has every one of those items", which is far cheaper to evaluate than
+    # re-checking thousands of locations on every sweep.
+    req_items = set()
+    for loc_name in required:
+        m = re.match(r"Level (\d+) Stage (\d+) Complete$", loc_name)
+        if m:
+            lvl = int(m.group(1))
+            if lvl > starting_levels:
+                req_items.add(f"Level {lvl} Stage {m.group(2)}")
+        else:
+            m = re.match(r"Complete Level (\d+)( Check 2)?$", loc_name)
+            lvl = int(m.group(1))
+            if lvl > starting_levels:
+                if stage_sanity == 1:
+                    req_items.add(f"Level {lvl} Stages")
+                else:
+                    req_items.add(f"Level {lvl} Stages First Half")
+                    if m.group(2):
+                        req_items.add(f"Level {lvl} Stages Second Half")
+        req_items.update(world.level_variant_items.get(lvl) or ())
+    req_items = tuple(sorted(req_items))
+    complete_all_loc.access_rule = lambda state: state.has_all(req_items, player)
 
     complete_all_loc.place_locked_item(
         APFlowFreeItem("Victory", ItemClassification.progression, None, player)

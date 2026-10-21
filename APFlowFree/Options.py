@@ -3,17 +3,17 @@ from Options import Choice, Range, Toggle, DefaultOnToggle, OptionSet, DeathLink
 
 
 class Levels(Range):
-    """Customize the number of levels (1-20)."""
+    """Customize the number of levels (1-50)."""
     display_name = "Levels"
     range_start = 1
-    range_end = 20
+    range_end = 50
     default = 10
 
 class StagesPerLevel(Range):
-    """Customize the number of stages per level (1-20)."""
+    """Customize the number of stages per level (1-100)."""
     display_name = "Stages Per Level"
     range_start = 1
-    range_end = 20
+    range_end = 100
     default = 10
 
 class StageSanity(Choice):
@@ -118,7 +118,7 @@ class StartingLevels(Range):
     Clamped to the number of levels."""
     display_name = "Starting Levels"
     range_start = 1
-    range_end = 20
+    range_end = 50
     default = 1
 
 

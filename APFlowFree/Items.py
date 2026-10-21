@@ -1,11 +1,27 @@
 from BaseClasses import Item, ItemClassification
 
 
+MAX_LEVELS = 50
+MAX_STAGES = 100
+
+# The original id formula only covers levels and stages up to these. Ids for anything above keep the
+# formula off to a separate band, so every id a seed or multiworld already uses stays the same.
+LEGACY_LEVELS = 20
+LEGACY_STAGES = 20
+
+
 class APFlowFreeItem(Item):
     game = "APFlowFree"
 
 
-def build_level_items(max_levels=20):
+def stage_item_id(lvl, stg):
+    """Id of 'Level L Stage S' (L >= 2). Levels and stages up to 20 keep their original ids."""
+    if lvl <= LEGACY_LEVELS and stg <= LEGACY_STAGES:
+        return 10000 + (lvl - 1) * LEGACY_STAGES + stg
+    return 1_000_000 + lvl * 1000 + stg
+
+
+def build_level_items(max_levels=MAX_LEVELS):
     """Mode 1: One item per level — 'Level N Stages'"""
     return {
         f"Level {lvl} Stages": (11000 + lvl, ItemClassification.progression)
@@ -13,7 +29,7 @@ def build_level_items(max_levels=20):
     }
 
 
-def build_half_items(max_levels=20):
+def build_half_items(max_levels=MAX_LEVELS):
     """Mode 2: Two items per level — 'Level N Stages First Half / Second Half'"""
     items = {}
     for lvl in range(1, max_levels + 1):
@@ -23,14 +39,14 @@ def build_half_items(max_levels=20):
     return items
 
 
-def build_stage_items(max_levels=20, max_stages=20):
+def build_stage_items(max_levels=MAX_LEVELS, max_stages=MAX_STAGES):
     """Mode 3: One item per stage — 'Level 1 Stages' + 'Level N Stage S' for levels 2+"""
     items = {
         "Level 1 Stages": (10000, ItemClassification.progression)
     }
     for lvl in range(2, max_levels + 1):
         for stg in range(1, max_stages + 1):
-            item_id = 10000 + (lvl - 1) * max_stages + stg
+            item_id = stage_item_id(lvl, stg)
             items[f"Level {lvl} Stage {stg}"] = (item_id, ItemClassification.progression)
     return items
 
