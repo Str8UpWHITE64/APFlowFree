@@ -115,8 +115,8 @@
     #view-player{ max-width:1500px }
     .panel{ background:var(--panel); border:1px solid var(--panel-border); border-radius:16px; box-shadow:var(--panel-shadow) }
     .panel .inner{ padding:16px }
-    input{ background:var(--input-bg); color:var(--ink); border:1px solid var(--input-border); border-radius:10px; padding:10px 12px; outline:none }
-    input:focus{ border-color:var(--focus-ring); box-shadow:0 0 0 3px var(--focus-shadow) }
+    input, select{ background:var(--input-bg); color:var(--ink); border:1px solid var(--input-border); border-radius:10px; padding:10px 12px; outline:none }
+    input:focus, select:focus{ border-color:var(--focus-ring); box-shadow:0 0 0 3px var(--focus-shadow) }
     label{ font-size:12px; color:var(--muted) }
     .status{ font-size:12px; color:var(--muted); min-height:20px }
     .grid{ display:grid; grid-template-columns:repeat(12,1fr); gap:10px }
@@ -215,7 +215,7 @@
       .stage{ padding:10px 12px; border-radius:10px; flex:1 1 calc(50% - 6px); text-align:center; font-size:13px }
       .grid{ gap:8px }
       .col-4{ grid-column:span 12 }
-      input{ padding:10px; font-size:14px }
+      input, select{ padding:10px; font-size:14px }
       .btn{ padding:10px; font-size:13px }
       .levels{ gap:10px }
       .level{ padding:10px }
@@ -304,6 +304,11 @@
         <div class="goal-bar" id="goalBar"></div>
         <div class="levels" id="levels"></div>
         <div class="log" id="hubLog"></div>
+      </div>
+
+      <div class="row" id="logTools" style="margin-top:10px; align-items:center">
+        <select id="logPicker" aria-label="Session log to download"></select>
+        <button class="btn" id="btnDownloadLog">Download log</button>
       </div>
     </div>
   </section>
@@ -511,6 +516,7 @@ function showView(id){
   if (trapCard) trapCard.style.display = (id === 'view-player' && tryoutMode) ? '' : 'none';
   if (typeof updateHelperButtons === 'function') updateHelperButtons();
   // Leaving the puzzle screen mid-build cancels the load.
+  if (id !== 'view-player') logLeftStage();
   if (id !== 'view-player' && typeof Player !== 'undefined' && Player.cancelLoad) Player.cancelLoad();
   // The menu skips updates while hidden; catch up now.
   if (id === 'view-hub' && typeof MENU !== 'undefined' && MENU.dirty) renderMenu();
@@ -577,6 +583,77 @@ function hubLog(msg){ appendLog('hubLog', msg); }
 function playerLog(msg){ appendLog('playerLog', msg); }
 
 /********************************
+ * Session log
+ ********************************/
+// A readable log of each page session, kept in localStorage under AP_<YYYY-MM-DD_HH-MM-SS> (the newest
+// SESSION_LOG_KEEP are kept; older ones are deleted at startup). "Download log" saves one as a .log file.
+// One event per line: "HH:MM:SS.mmm LEVEL [category] sentence", with names instead of ids and never the
+// password. Categories: start config conn items checks state death goal error. DEBUG lines are written
+// only when the page is opened with ?debug in its address.
+const SESSION_LOG_KEEP = 10;
+const SESSION_LOG_MAX_CHARS = 400000; // per session; the same storage also holds the saved boards and settings
+const SESSION_LOG_KEY = /^AP_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d$/;
+const SESSION_LOG_DEBUG = /[?&]debug(=|&|$)/.test(location.search);
+const SessionLog = (function(){
+  const pad = (n, w = 2) => String(n).padStart(w, '0');
+  const stamp = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}_${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`;
+  function keys(){
+    const out = [];
+    try { for (let i = 0; i < localStorage.length; i++){ const k = localStorage.key(i); if (SESSION_LOG_KEY.test(k)) out.push(k); } } catch {}
+    return out.sort(); // the stamp sorts oldest first
+  }
+  // Claim a name no other tab of this browser has (two tabs can open within the same second).
+  let key, t = Date.now();
+  while (lsGet(key = 'AP_' + stamp(new Date(t))) !== null) t += 1000;
+  let text = '', full = false, timer = null;
+  lsSet(key, '');
+  const old = keys().filter(k => k !== key);
+  for (const k of old.slice(0, Math.max(0, old.length - (SESSION_LOG_KEEP - 1)))) lsRemove(k);
+
+  // Writes are batched: a reconnect can log thousands of lines in a moment.
+  function flush(){
+    timer = null;
+    for (;;){
+      try { localStorage.setItem(key, text); return; } catch {}
+      const oldest = keys().find(k => k !== key); // out of room: make some by dropping the oldest session
+      if (!oldest) return; // the text is still in memory for "Download log"
+      lsRemove(oldest);
+    }
+  }
+  function line(level, cat, msg){
+    const d = new Date();
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)} ${level.padEnd(5)} [${cat}] ${String(msg).replace(/\s+/g, ' ')}\n`;
+  }
+  function log(level, cat, msg){
+    if (full || (level === 'DEBUG' && !SESSION_LOG_DEBUG)) return;
+    text += line(level, cat, msg);
+    if (text.length > SESSION_LOG_MAX_CHARS){
+      full = true;
+      text += line('WARN', 'error', 'Log size limit reached; later lines are not recorded');
+    }
+    if (timer === null) timer = setTimeout(flush, 1000);
+  }
+  window.addEventListener('pagehide', () => { if (timer !== null){ clearTimeout(timer); flush(); } });
+  const read = k => k === key ? text : (lsGet(k) || '');
+  return {
+    key, log, keys, read,
+    download(k){
+      const url = URL.createObjectURL(new Blob([read(k)], { type: 'text/plain;charset=utf-8' }));
+      const a = document.createElement('a'); a.href = url; a.download = k + '.log';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    }
+  };
+})();
+function slog(cat, msg){ SessionLog.log('INFO', cat, msg); }
+function slogWarn(cat, msg){ SessionLog.log('WARN', cat, msg); }
+function slogError(msg){ SessionLog.log('ERROR', 'error', msg); }
+function slogDebug(cat, msg){ SessionLog.log('DEBUG', cat, msg); }
+window.addEventListener('error', e => slogError(`${e.message} (${String(e.filename || '').split('/').pop()}:${e.lineno})`));
+window.addEventListener('unhandledrejection', e => slogError('Unhandled promise rejection: ' + ((e.reason && e.reason.message) || e.reason)));
+slog('start', `APFlowFree web client started. Browser: ${navigator.userAgent}`);
+
+/********************************
  * Persistent WebSocket (singleton)
  ********************************/
 class WSManager{
@@ -601,6 +678,7 @@ class WSManager{
   #scheduleReopen(){
     if (!this.#reconnect) return;
     const d = Math.min(30000, (this._tries = (this._tries||0) + 1) * 1000);
+    slogWarn('conn', `Connection lost; reconnecting in ${d / 1000}s (attempt ${this._tries})`);
     this.#timer = setTimeout(()=>{ this.#timer = null; this.#reopen(); }, d);
   }
   connect(addr, slot, password){
@@ -610,32 +688,39 @@ class WSManager{
     this.#slot = slot; this.#password = password; this.reconnecting = false;
     this.#reconnect = true; this._tries = 0; // re-arm auto-reconnect (close() disarms it)
     return new Promise((resolve)=>{
-      try{ this.#ws = new WebSocket(this.#url); }catch(err){ updateStatus('Failed to open websocket: '+err.message, true); return }
+      try{ this.#ws = new WebSocket(this.#url); }catch(err){ updateStatus('Failed to open websocket: '+err.message, true); slogError('Failed to open websocket: ' + err.message); return }
       this.#ws.onopen = () => {
+        slog('conn', 'Socket open, sending Connect');
         this.send([this.#connectPayload()]);
         resolve();
       };
       this.#ws.onmessage = (ev)=>{ for(const cb of this.#listeners) cb(JSON.parse(ev.data)); };
-      this.#ws.onclose = ()=>{ updateStatus('Socket closed', true); this.#scheduleReopen(); };
-      this.#ws.onerror = (e)=>{ updateStatus('Socket error', true); console.warn(e); };
+      this.#ws.onclose = ()=>{ updateStatus('Socket closed', true); slogWarn('conn', 'Socket closed'); this.#scheduleReopen(); };
+      this.#ws.onerror = (e)=>{ updateStatus('Socket error', true); slogWarn('conn', 'Socket error'); console.warn(e); };
     });
   }
   #reopen(){
     if(!this.#url || !this.#reconnect) return;
     this.#teardown();
-    try{ this.#ws = new WebSocket(this.#url); }catch(err){ updateStatus('Reconnect failed: '+err.message, true); this.#scheduleReopen(); return }
+    try{ this.#ws = new WebSocket(this.#url); }catch(err){ updateStatus('Reconnect failed: '+err.message, true); slogError('Reconnect failed: ' + err.message); this.#scheduleReopen(); return }
     this.#ws.onopen = ()=>{
+      slog('conn', 'Socket reopened, sending Connect');
       this._tries=0; this.reconnecting = true; updateStatus('Reconnected — re-authenticating…');
       // The server ignores everything on an unauthenticated socket, so we MUST re-send Connect.
       // Fulfilled checks are replayed once the server answers with Connected (see the Connected handler).
       this.send([this.#connectPayload()]);
     };
     this.#ws.onmessage = (ev)=>{ for(const cb of this.#listeners) cb(JSON.parse(ev.data)); };
-    this.#ws.onclose = ()=> this.#scheduleReopen();
-    this.#ws.onerror = (e)=> console.warn('ws error', e);
+    this.#ws.onclose = ()=>{ slogWarn('conn', 'Socket closed'); this.#scheduleReopen(); };
+    this.#ws.onerror = (e)=>{ slogWarn('conn', 'Socket error'); console.warn('ws error', e); };
   }
   isOpen(){ return !!(this.#ws && this.#ws.readyState===WebSocket.OPEN); }
-  send(payload){ if(this.#ws && this.#ws.readyState===WebSocket.OPEN){ this.#ws.send(JSON.stringify(payload)); } }
+  send(payload){
+    if(this.#ws && this.#ws.readyState===WebSocket.OPEN){
+      this.#ws.send(JSON.stringify(payload));
+      slogDebug('conn', 'Sent ' + payload.map(m => m.cmd).join(', '));
+    }
+  }
   onMessage(cb){ this.#listeners.add(cb); return ()=> this.#listeners.delete(cb); }
   close(){ this.#reconnect=false; this.reconnecting=false; this.#teardown(); }
 }
@@ -771,8 +856,12 @@ function processUnlocksForItems(items){
   }
 }
 
+function logLevelUnlocked(levelName){
+  if (LEVEL_STATUS[levelName].locked) slog('state', `${levelName} unlocked`);
+}
 function unlockLevel(levelName){
   if (!LEVEL_STATUS[levelName]) return;
+  logLevelUnlocked(levelName);
   LEVEL_STATUS[levelName].locked = false;
   // When whole level unlocks, unlock all its stages:
   for (const k in LEVEL_STATUS[levelName].stages){
@@ -782,6 +871,7 @@ function unlockLevel(levelName){
 
 function unlockStage(levelName, stageIndex){
   if (!LEVEL_STATUS[levelName]) return;
+  logLevelUnlocked(levelName);
   LEVEL_STATUS[levelName].locked = false; // entering the level is now allowed
   if (!LEVEL_STATUS[levelName].stages[stageIndex]) return;
   LEVEL_STATUS[levelName].stages[stageIndex].locked = false;
@@ -789,6 +879,7 @@ function unlockStage(levelName, stageIndex){
 
 function unlockStageRange(levelName, startIdx, endIdx){
   if (!LEVEL_STATUS[levelName]) return;
+  logLevelUnlocked(levelName);
   LEVEL_STATUS[levelName].locked = false; // level becomes accessible
   for (let i = startIdx; i <= endIdx; i++){
     if (LEVEL_STATUS[levelName].stages[i]) LEVEL_STATUS[levelName].stages[i].locked = false;
@@ -888,10 +979,10 @@ function maybeFireTraps(){
     const nm = idToItemName[Number(e.item.item)];
     if (!nm) continue;
     // Helper RECEIVED counts every received helper (used = received - available is derived).
-    if (/^Solve Random Pipe$/i.test(nm)){ SOLVE_RECEIVED++; helpersChanged = true; if (e.absIdx >= TRAP_HWM) notifyTrap('Solve Random Pipe charge received.'); continue; }
-    if (/^Skip Puzzle$/i.test(nm)){ SKIP_RECEIVED++; helpersChanged = true; if (e.absIdx >= TRAP_HWM) notifyTrap('Skip Puzzle charge received.'); continue; }
+    if (/^Solve Random Pipe$/i.test(nm)){ SOLVE_RECEIVED++; helpersChanged = true; if (e.absIdx >= TRAP_HWM){ slog('items', 'Applied Solve Random Pipe (charge)'); notifyTrap('Solve Random Pipe charge received.'); } continue; }
+    if (/^Skip Puzzle$/i.test(nm)){ SKIP_RECEIVED++; helpersChanged = true; if (e.absIdx >= TRAP_HWM){ slog('items', 'Applied Skip Puzzle (charge)'); notifyTrap('Skip Puzzle charge received.'); } continue; }
     // Traps fire only for genuinely-new stream items.
-    if (e.absIdx >= TRAP_HWM) applyTrapFromItemName(nm);
+    if (e.absIdx >= TRAP_HWM && applyTrapFromItemName(nm)) slog('items', `Applied ${nm}`);
   }
   const hwmAdvanced = maxSeen > TRAP_HWM;
   if (hwmAdvanced) TRAP_HWM = maxSeen;
@@ -921,7 +1012,8 @@ function maybeSendDeathLink(){
   const prog = getProgress(currentSlot) || {};
   const done = !!(prog[meta.level] && prog[meta.level][meta.stage]);
   if (done) return; // left an already-completed stage — not a death
-  try { WS.send([{ cmd: 'Bounce', tags: ['DeathLink'], data: { time: Date.now()/1000, source: currentSlot, cause: currentSlot + ' abandoned a puzzle' } }]); } catch {}
+  try { WS.send([{ cmd: 'Bounce', tags: ['DeathLink'], data: { time: Date.now()/1000, source: currentSlot, cause: currentSlot + ' abandoned a puzzle' } }]); } catch (e) { slogError('Could not send DeathLink: ' + e.message); }
+  slog('death', `DeathLink sent: "${currentSlot} abandoned a puzzle" (left ${meta.level} Stage ${meta.stage + 1} unsolved)`);
   playerLog('💀 Sent DeathLink (left a puzzle unsolved)');
 }
 
@@ -1236,6 +1328,12 @@ function logReceivedItems(items){
     const label  = itemNameFromId(it.item);
     return `• ${escapeHTML(label)} received from ${escapeHTML(slotDisplay(it.player))}`;
   });
+  for (const it of items){
+    const game = (slot_map[String(it.player)] || {}).game;
+    const loc = Number(it.location);
+    const where = loc < 0 ? (loc === -2 ? 'starting inventory' : 'server command') : ((allGameLocations[game] || {})[loc] || idToLocationName[loc] || `unknown location ${loc}`);
+    slog('items', `Received ${idToItemName[Number(it.item)] || 'unknown item ' + it.item} from ${Number(it.player) ? slotName(it.player) : 'Server'} (${where})`);
+  }
   const header = `Received ${items.length} item${items.length>1?'s':''}:`;
   hubLog(header + '<br>' + lines.join('<br>'));
   playerLog(header + '<br>' + lines.join('<br>'));
@@ -1395,6 +1493,7 @@ function getStageSanity(){
   return Number(slot_data.stage_sanity || 1); // 1=level, 2=halves, 3=per-stage
 }
 
+const SESSION_CHECKS_NAMED = 50; // a reconnect resends every fulfilled check; name the first batch, count the rest
 function sendLocationChecks(ids){
   if(!ids || !ids.length) return;
   // Only send ids we haven't already sent this session, and only on an authenticated/open socket.
@@ -1413,6 +1512,8 @@ function sendLocationChecks(ids){
     hubLog(`Checked: ${name}`);
     playerLog(`Checked: ${name}`);
   }
+  for (const id of fresh.slice(0, SESSION_CHECKS_NAMED)) slog('checks', `Checked ${idToLocationName[id] || 'unknown location ' + id}`);
+  if (fresh.length > SESSION_CHECKS_NAMED) slog('checks', `Checked ${fresh.length - SESSION_CHECKS_NAMED} more locations`);
   if (fresh.length > LOG_NAMES){ const more = `Checked ${fresh.length - LOG_NAMES} more locations`; hubLog(more); playerLog(more); }
 }
 
@@ -1541,6 +1642,7 @@ function maybeSendGoalIfMet(){
   if (goalReported) return;
   if (!goalProgress().met) return;
   goalReported = true;
+  slog('goal', `Goal complete: ${goalProgress().headline.replace(/^Goal:\s*/, '')}. Sending StatusUpdate`);
   hubLog('Goal condition met — sending StatusUpdate & Sync');
   sendStatusUpdate(30);
   sendSync();
@@ -1855,9 +1957,17 @@ function prefetchNextStage(levelName, stageIndex, levelIndex){
   }
 }
 
+let openStageName = ''; // the stage on screen, for the log ('' in the menu)
+function logLeftStage(){
+  if (openStageName) slog('state', `Left ${openStageName}`);
+  openStageName = '';
+}
 function startStage(levelName, stageIndex, seeds, levelIndex){
   const { seed, pairs, variant } = stageParams(levelName, stageIndex, levelIndex);
   const cfg = loadConfig(); cfg.lastSeedFor = cfg.lastSeedFor||{}; cfg.lastSeedFor[`${currentSlot}|${levelName}|${stageIndex}`]=seed; saveConfig(cfg);
+  logLeftStage();
+  openStageName = `${levelName} Stage ${stageIndex + 1}`;
+  slog('state', `Opened ${openStageName}${variant ? ' (' + variant + ' board)' : ''}`);
   Player.start({ seed, pairs, variant, level: levelName, stage: stageIndex, slot: currentSlot });
   prefetchNextStage(levelName, stageIndex, levelIndex);
   scoutStageReward(levelIndex, stageIndex);
@@ -1911,14 +2021,45 @@ function logItemSendEntry(msg){
   hubLog(line); playerLog(line);
 }
 
+// Session log lines that describe the connection and the game's progress.
+let roomSeed = '';
+function logConnected(msg){
+  const slots = Object.keys(msg.slot_info || {}).length;
+  slog('conn', `Connected to seed ${roomSeed || 'unknown'} as ${currentSlot} (slot ${mySlotNumber}${slots ? ' of ' + slots : ''})`);
+  const sd = slot_data, ver = sd.world_version;
+  slog('config', `Apworld ${ver && ver !== '0.0.0' ? ver : 'version unknown'}, ${sd.number_of_levels} levels of ${sd.stages_per_level} stages, `
+    + `stage sanity ${sd.stage_sanity}, goal ${sd.goal} (${sd.goal_percentage}%), DeathLink ${sd.death_link ? 'on' : 'off'}`);
+}
+function totalChecks(){
+  const { nLevels, stagesPer } = getLevelInfo();
+  const perLevel = getStageSanity() === 3 ? stagesPer : getStageSanity() === 2 ? 2 : 1;
+  const bonus = Object.values(slot_data.bonus_levels || {}).reduce((n, c) => n + Number(c), 0);
+  return nLevels * perLevel + bonus;
+}
+// One line with the progress counters, so a log can be read without replaying it.
+function logState(){
+  if (!isConnected) return;
+  const gp = goalProgress(), { nLevels, stagesPer } = getLevelInfo();
+  const unlocked = Object.values(LEVEL_STATUS).filter(l => !l.locked).length;
+  const stagesDone = gp.levels.reduce((n, l) => n + l.done, 0);
+  const checked = new Set([...checkedLocations, ...SENT_LOCATION_IDS]).size;
+  slog('state', `STATE levels=${unlocked}/${nLevels} stages_done=${stagesDone}/${nLevels * stagesPer} goal=${gp.count}/${gp.total} `
+    + `checks=${checked}/${totalChecks()} items=${ITEMS_LOGGED} helpers=${SOLVE_CHARGES + SKIP_CHARGES} `
+    + `variants=${[...RECEIVED_VARIANT_ITEMS].join(',') || 'none'} stage=${openStageName || 'menu'}`);
+}
+setInterval(logState, 5 * 60 * 1000);
+
 // AP message handling
 WS.onMessage((msgs)=>{
   const arr = Array.isArray(msgs)?msgs:[msgs];
   for(const msg of arr){
     const cmd=msg.cmd;
-    if(cmd==='Connected'){
+    slogDebug('conn', 'Received ' + cmd);
+    if(cmd==='RoomInfo'){ roomSeed = msg.seed_name || ''; }
+    else if(cmd==='Connected'){
       isConnected=true; currentSlot = WS.slot; slot_data = msg.slot_data || {}; mySlotNumber = msg.slot; hubLog('Connected');
       const info = msg.slot_info || {}; slot_map={}; Object.keys(info).forEach(k=>{ slot_map[String(k)]={ slot_name: info[k].name || 'Unknown', game: info[k].game || 'Unknown' } });
+      logConnected(msg);
       WS.send([{cmd:'GetDataPackage'}]); requestSavedProgress();
       document.getElementById('loginGrid').style.display='none'; document.getElementById('menu').style.display='block';
       document.getElementById('menuInfo').textContent = `Slot: ${currentSlot}`;
@@ -1943,6 +2084,7 @@ WS.onMessage((msgs)=>{
       if (slot_data.death_link) WS.send([{ cmd: 'ConnectUpdate', tags: ['DeathLink'] }]);
       updateHelperButtons();
       renderMenu(); // boards start building once the saved progress arrives (Retrieved)
+      if (WS.reconnecting) slog('conn', 'Reconnected; resending fulfilled checks');
       if (WS.reconnecting){
         // Socket dropped and was re-authenticated: clear the sent-cache and replay every fulfilled
         // check so nothing earned during the outage (or dropped on the dead socket) is lost.
@@ -1971,8 +2113,9 @@ WS.onMessage((msgs)=>{
           allGameItems[gameName] = iMap;
           allGameLocations[gameName] = lMap;
         }
-      }catch{ itemNameToId = {}; locationNameToId = {}; allGameItems = {}; allGameLocations = {}; }
+      }catch(err){ slogError('Could not read the data package: ' + err.message); itemNameToId = {}; locationNameToId = {}; allGameItems = {}; allGameLocations = {}; }
       buildReverseMaps();
+      slog('conn', `Data package loaded (${Object.keys(allGameItems).length} games)`);
       logReceivedItems(PENDING_LOG_ITEMS.splice(0));
       const openBefore = new Set(openStageKeys());
       if (PENDING_RECEIVED_ITEMS.length){
@@ -2013,6 +2156,7 @@ WS.onMessage((msgs)=>{
         mergeServerSnapshot(results[keyName] || {}, perLevel);
         progressLoaded = true;
         syncCheckedLocations(); // merge any already-checked (solved-elsewhere / collected) stages
+        logState();
         renderMenu();
         try { Player.hydrateFromSaved && Player.hydrateFromSaved(); } catch {}
         prefetchOpenStages();
@@ -2083,6 +2227,7 @@ WS.onMessage((msgs)=>{
       if (tags.includes('DeathLink')){
         const src = (msg.data && msg.data.source) || '';
         if (src !== currentSlot){
+          slog('death', `DeathLink received from ${src || 'unknown'}: "${(msg.data && msg.data.cause) || ''}"`);
           const did = (typeof Player !== 'undefined' && Player.scramble) ? Player.scramble() : false;
           notifyTrap('💀 DeathLink' + (src ? ' from ' + src : '') + (did ? ' — board cleared!' : ' received.'));
         }
@@ -2090,6 +2235,7 @@ WS.onMessage((msgs)=>{
     }
     else if(cmd==='ConnectionRefused'){
       updateStatus('Connection refused: '+(msg.error||'Unknown'), true);
+      slogWarn('conn', 'Connection refused: ' + (msg.errors || [msg.error || 'unknown']).join(', '));
     }
   }
 });
@@ -2107,12 +2253,33 @@ function doConnect(){
   if(!slot){ updateStatus('Enter a slot name', true); return }
   ITEMS_LOGGED = 0; PENDING_LOG_ITEMS = []; // fresh connect (maybe another slot): log its full history once
   progressMem = {}; // a fresh connect may be a different room with the same slot name — never merge across rooms
-  saveConfig({address, slot, password}); updateStatus('Connecting…'); WS.connect(address, slot, password);
+  saveConfig({address, slot, password}); updateStatus('Connecting…');
+  slog('config', `Server ${address}, slot ${slot}${password ? ', password set' : ', no password'}`);
+  slog('conn', 'Connecting to ' + address);
+  WS.connect(address, slot, password);
 }
 function doResync(){ requestSavedProgress(); renderMenu(); updateStatus('Resync requested'); SENT_LOCATION_IDS.clear(); resendAllFulfilledChecks(); }
 
-function doDisconnect(){ try{ coopBounce({ t: 'bye' }); }catch{} try{ WS.close(); }catch{} isConnected=false; PuzzleGen.clearQueue(); COOP_PARTNERS.clear(); renderCoopPresence(); document.getElementById('menu').style.display='none'; document.getElementById('loginGrid').style.display='grid'; updateStatus('Disconnected'); }
+function doDisconnect(){ slog('conn', 'Disconnected by the player'); logLeftStage(); try{ coopBounce({ t: 'bye' }); }catch{} try{ WS.close(); }catch{} isConnected=false; PuzzleGen.clearQueue(); COOP_PARTNERS.clear(); renderCoopPresence(); document.getElementById('menu').style.display='none'; document.getElementById('loginGrid').style.display='grid'; updateStatus('Disconnected'); }
 
+// Session logs: the picker lists this session and the older ones still kept; Download log saves the chosen one.
+function fillLogPicker(){
+  const sel = document.getElementById('logPicker'), keep = sel.value || SessionLog.key;
+  const keys = [...new Set([...SessionLog.keys(), SessionLog.key])].sort().reverse();
+  sel.innerHTML = '';
+  for (const k of keys){
+    const o = document.createElement('option'); o.value = k;
+    o.textContent = k.slice(3).replace('_', ' ').replace(/(\d\d)-(\d\d)-(\d\d)$/, '$1:$2:$3') + (k === SessionLog.key ? ' (this session)' : '');
+    sel.appendChild(o);
+  }
+  sel.value = keys.includes(keep) ? keep : SessionLog.key;
+}
+fillLogPicker();
+document.getElementById('logPicker').addEventListener('focus', fillLogPicker);
+document.getElementById('btnDownloadLog').addEventListener('click', ()=>{
+  const k = document.getElementById('logPicker').value || SessionLog.key;
+  SessionLog.download(k);
+});
 document.getElementById('btnConnect').addEventListener('click', doConnect);
 document.getElementById('btnResync').addEventListener('click', doResync);
 document.getElementById('btnDisconnect').addEventListener('click', doDisconnect);
@@ -3789,6 +3956,7 @@ function checkWin() {
       prog[STATE.meta.level] = prog[STATE.meta.level] || {};
       prog[STATE.meta.level][STATE.meta.stage] = STATE.paths || {};
       setProgress(STATE.meta.slot, prog);
+      slog('state', `Solved ${STATE.meta.level} Stage ${STATE.meta.stage + 1}`);
       pushSavedProgressToServer([[STATE.meta.level, STATE.meta.stage]]);
       if (!COOP.key) saveSolvedLines(STATE.meta.level, STATE.meta.stage); // co-op normally saves them
       hintUnlockedPuzzles(); // big games hint and prefetch a moving window, so move both along

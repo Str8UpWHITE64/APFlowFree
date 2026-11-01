@@ -238,6 +238,7 @@ class APFlowFreeWorld(World):
             'max_pairs': max_pairs,
             'difficulty_curve': difficulty_curve,
             'death_link': bool(self.options.death_link.value),
+            'world_version': self.world_version.as_simple_string(),
             'seeds': seeds
         }
         # Variants: a table of variant strings plus, per level, an index into it for every stage.
