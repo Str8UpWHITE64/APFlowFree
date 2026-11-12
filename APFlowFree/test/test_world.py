@@ -2,10 +2,10 @@ import random
 import re
 import unittest
 
-from BaseClasses import ItemClassification
+from BaseClasses import CollectionState, ItemClassification
 from test.bases import WorldTestBase
-from test.general import setup_multiworld, setup_solo_multiworld
-from worlds.AutoWorld import AutoWorldRegister
+from test.general import gen_steps, setup_multiworld, setup_solo_multiworld
+from worlds.AutoWorld import AutoWorldRegister, call_all
 
 from .. import BOARD_SEEDS
 from ..stage_seeds import pairs_for_level, pick_stage_seeds
@@ -581,3 +581,66 @@ class TestFillPinnedSeeds(unittest.TestCase):
             "stage_sanity": 1, "goal": 1, "levels": 8, "stages_per_level": 4, "min_pairs": 3, "max_pairs": 12,
             "starting_levels": 2, "trap_percentage": 30, "puzzle_variants": ALL_VARIANTS, "combine_variants": True})
         distribute_items_restrictive(mw)
+
+
+class TestUniversalTrackerRebuild(unittest.TestCase):
+    """Universal Tracker rebuilds the world under a different multiworld seed, from the slot data."""
+    options = {"stage_sanity": 3, "levels": 8, "stages_per_level": 3, "min_pairs": 5, "max_pairs": 8,
+               "puzzle_variants": ALL_VARIANTS, "combine_variants": True, "starting_levels": 2}
+
+    def rebuild(self, slot_data, seed, steps=gen_steps):
+        wt = AutoWorldRegister.world_types["APFlowFree"]
+        mw = setup_multiworld(wt, steps=(), seed=seed)  # default options, like a tracker with no YAML
+        mw.re_gen_passthrough = {"APFlowFree": wt.interpret_slot_data(slot_data)}
+        for step in steps:
+            call_all(mw, step)
+        return mw.worlds[1]
+
+    def test_variants_and_logic_follow_slot_data(self):
+        wt = AutoWorldRegister.world_types["APFlowFree"]
+        real = setup_multiworld(wt, seed=4242, options=self.options).worlds[1]
+        slot_data = real.fill_slot_data()
+        variant_levels = [L for L, v in real.level_variants.items() if v and L > 2]
+        self.assertTrue(variant_levels)
+
+        # Without the passthrough a different seed rolls different variants, which is the bug being guarded.
+        plain = setup_multiworld(wt, seed=999, options=self.options).worlds[1]
+        self.assertNotEqual(plain.level_variants, real.level_variants)
+
+        tracker = self.rebuild(slot_data, seed=999)
+        self.assertEqual(tracker.level_variants, real.level_variants)
+        self.assertEqual(tracker.level_variant_items, real.level_variant_items)
+        self.assertEqual(tracker.bonus_levels, real.bonus_levels)
+        self.assertEqual(tracker.options.levels.value, 8)
+        self.assertEqual(tracker.options.starting_levels.value, 2)
+
+        mw = tracker.multiworld
+        # Items the plan couldn't fit in the pool start in the inventory, so those levels are open from the start.
+        variant_levels = [L for L in variant_levels
+                          if not set(tracker.level_variant_items[L]) & tracker.variant_precollected]
+        self.assertTrue(variant_levels)
+        for L in variant_levels:
+            loc = mw.get_location(f"Level {L} Stage 1 Complete", 1)
+            opening = [tracker.create_item(f"Level {L} Stage {S}") for S in range(1, 4)]
+            state = CollectionState(mw)
+            for it in opening:
+                state.collect(it, True)
+            self.assertFalse(state.can_reach(loc, "Location", 1), f"Level {L} reachable without its variant items")
+            for name in tracker.level_variant_items[L]:
+                state.collect(tracker.create_item(name), True)
+            self.assertTrue(state.can_reach(loc, "Location", 1))
+
+    def test_no_variant_items_in_slot_data(self):
+        wt = AutoWorldRegister.world_types["APFlowFree"]
+        real = setup_multiworld(wt, seed=5, options={**self.options, "variant_unlock_items": False}).worlds[1]
+        tracker = self.rebuild(real.fill_slot_data(), seed=6)
+        self.assertEqual(tracker.level_variants, real.level_variants)
+        self.assertTrue(all(not v for v in tracker.level_variant_items.values()))
+
+    def test_all_classic_slot_data(self):
+        wt = AutoWorldRegister.world_types["APFlowFree"]
+        real = setup_multiworld(wt, seed=5, options={"levels": 4, "stages_per_level": 2}).worlds[1]
+        slot_data = real.fill_slot_data()
+        self.assertNotIn("variants", slot_data)
+        tracker = self.rebuild(slot_data, seed=77)
+        self.assertEqual(tracker.level_variants, {L: "" for L in range(1, 5)})

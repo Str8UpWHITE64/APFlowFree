@@ -52,15 +52,43 @@ class APFlowFreeWorld(World):
             raise ValueError(f"Item '{name}' not found in ITEMS!")
         return APFlowFreeItem(name, self.item_name_to_classification[name], self.item_name_to_id[name], self.player)
 
+    @staticmethod
+    def interpret_slot_data(slot_data: dict) -> dict:
+        # Universal Tracker hands this back as multiworld.re_gen_passthrough["APFlowFree"] when it rebuilds
+        # the world, so generate_early can reproduce the real seed's variants.
+        return slot_data
+
+    def _apply_slot_data(self, slot):
+        o = self.options
+        o.levels.value = slot["number_of_levels"]
+        o.stages_per_level.value = slot["stages_per_level"]
+        o.stage_sanity.value = slot["stage_sanity"]
+        o.starting_levels.value = slot["starting_levels"]
+        o.goal.value = slot["goal"]
+        o.goal_percentage.value = slot["goal_percentage"]
+        # Slot data leaves the variant keys out when every level is classic, so such seeds have no unlock items.
+        o.variant_unlock_items.value = int(bool(slot.get("variant_items", False)))
+        table = slot.get("variant_table", [""])
+        self.level_variants = {L: "" for L in range(1, o.levels.value + 1)}
+        for name, indexes in slot.get("variants", {}).items():
+            if indexes:
+                self.level_variants[int(name.split()[-1])] = table[indexes[0]]
+
     def generate_early(self):
         # Variant per level. Drawn from its own RNG so the stage seeds (and everything else drawn from
         # self.random) come out exactly as they would without variants.
         o = self.options
+        slot = getattr(self.multiworld, "re_gen_passthrough", {}).get(self.game)
+        if slot:
+            # Universal Tracker rebuild: the multiworld seed differs from the real one, so the variants
+            # (and the options a YAML can't pin down) come from the slot data instead of being rolled again.
+            self._apply_slot_data(slot)
+        else:
+            rng = random.Random(f"APFlowFree variants {self.multiworld.seed} {self.player}")
+            self.level_variants = assign_level_variants(
+                rng, o.levels.value, o.min_pairs.value, o.max_pairs.value, o.difficulty_curve.current_key,
+                o.puzzle_variants.value, bool(o.combine_variants.value), bool(o.classic_first_level.value))
         num_levels = o.levels.value
-        rng = random.Random(f"APFlowFree variants {self.multiworld.seed} {self.player}")
-        self.level_variants = assign_level_variants(
-            rng, num_levels, o.min_pairs.value, o.max_pairs.value, o.difficulty_curve.current_key,
-            o.puzzle_variants.value, bool(o.combine_variants.value), bool(o.classic_first_level.value))
         # Unlock items each level needs. Those used on free starting levels are given at the start.
         self.level_variant_items = {L: (level_items(v) if o.variant_unlock_items.value else [])
                                     for L, v in self.level_variants.items()}
