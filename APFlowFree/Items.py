@@ -13,6 +13,19 @@ LEGACY_STAGES = 20
 class APFlowFreeItem(Item):
     game = "APFlowFree"
 
+    @property
+    def advancement(self) -> bool:
+        # Same answer as Item.advancement, read from a table instead of a flag test: the sweeps behind the
+        # fill and the spoiler playthrough ask this millions of times on big worlds.
+        try:
+            return _ADVANCEMENT[self.classification]
+        except KeyError:
+            return ItemClassification.progression in self.classification
+
+
+_ADVANCEMENT = {ItemClassification(v): ItemClassification.progression in ItemClassification(v)
+                for v in range(sum(int(c) for c in ItemClassification) + 1)}
+
 
 def stage_item_id(lvl, stg):
     """Id of 'Level L Stage S' (L >= 2). Levels and stages up to 20 keep their original ids."""

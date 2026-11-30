@@ -124,6 +124,23 @@ class APFlowFreeWorld(World):
         self.pinned_tokens = {n: loc for n, loc in all_locks.items() if n not in ITEMS_VARIANTS}
         self.variant_precollected.update(rest)
 
+    # Same as World.collect / World.remove, written out in one call: the fill collects the whole remaining
+    # pool for every item it places, so these run millions of times on big worlds.
+    def collect(self, state, item) -> bool:
+        if item.advancement:
+            state.prog_items[self.player][item.name] += 1
+            return True
+        return False
+
+    def remove(self, state, item) -> bool:
+        if item.advancement:
+            held = state.prog_items[self.player]
+            held[item.name] -= 1
+            if held[item.name] < 1:
+                del held[item.name]
+            return True
+        return False
+
     def get_filler_item_name(self) -> str:
         # Used by item links / plando to pad the pool; the default could pick a level unlock.
         return "Flow Bonus"

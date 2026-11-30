@@ -6,11 +6,22 @@ from .Items import MAX_LEVELS, MAX_STAGES, LEGACY_LEVELS, LEGACY_STAGES
 class APFlowFreeLocation(Location):
     game = "APFlowFree"
 
+    # Every location sits in "Levels", which Menu opens with no rule, so the region is always reachable
+    # and only the access rule decides. The fill and the spoiler playthrough call can_reach tens of
+    # millions of times on big worlds, so setting a rule also makes it this location's can_reach: the
+    # sweeps then call the rule itself, with no region lookup and no wrapper call in between.
+
     def can_reach(self, state) -> bool:
-        # Every location sits in "Levels", which Menu opens with no rule, so the region is always reachable
-        # and only the access rule decides. Skipping the region lookup matters on big worlds: the fill and
-        # the spoiler playthrough call this tens of millions of times.
         return self.access_rule(state)
+
+    @property
+    def access_rule(self):
+        return self.__dict__.get("_access_rule", Location.access_rule)
+
+    @access_rule.setter
+    def access_rule(self, rule):
+        self._access_rule = rule
+        self.can_reach = rule
 
 
 def stage_location_id(lvl, stg):
