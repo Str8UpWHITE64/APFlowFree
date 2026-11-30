@@ -6,6 +6,12 @@ from .Items import MAX_LEVELS, MAX_STAGES, LEGACY_LEVELS, LEGACY_STAGES
 class APFlowFreeLocation(Location):
     game = "APFlowFree"
 
+    def can_reach(self, state) -> bool:
+        # Every location sits in "Levels", which Menu opens with no rule, so the region is always reachable
+        # and only the access rule decides. Skipping the region lookup matters on big worlds: the fill and
+        # the spoiler playthrough call this tens of millions of times.
+        return self.access_rule(state)
+
 
 def stage_location_id(lvl, stg):
     """Id of 'Level L Stage S Complete'. Levels and stages up to 20 keep their original ids."""

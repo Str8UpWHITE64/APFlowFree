@@ -108,6 +108,11 @@ def plan_variant_pool(level_items, start, tokens_per_level, bonus_levels, precol
     # Levels needing two variant items make the chain much harder for the fill, so keep spare checks then.
     slack = 3 if any(len(v) > 1 for v in level_items.values()) else 1
 
+    levels_of = {}   # variant item -> the levels that need it
+    for L in levels:
+        for n in level_items[L]:
+            levels_of.setdefault(n, []).append(L)
+
     def walk(pool, pick):
         held = set(precollected) | (set(candidates) - set(pool))   # the ones not kept start in the inventory
         pool_left = set(pool)
@@ -117,17 +122,26 @@ def plan_variant_pool(level_items, start, tokens_per_level, bonus_levels, precol
         where = {}
         start_checks_ = start_checks or {}
 
+        ok_cache = {}   # level -> whether its variant items are all held; cleared whenever held changes
+
         def ok(L):
-            return all(n in held for n in level_items[L])
+            v = ok_cache.get(L)
+            if v is None:
+                v = ok_cache[L] = all(n in held for n in level_items[L])
+            return v
 
-        def checks(L):
-            return (per if L <= start else k[L]) if ok(L) else 0
+        def checks(L, o=None):
+            return (per if L <= start else k[L]) if (ok(L) if o is None else o) else 0
 
-        def bonus(L):
-            return bonus_levels.get(L, 0) if ok(L) and (L <= start or k[L] >= 1) else 0
+        def bonus(L, o=None):
+            return bonus_levels.get(L, 0) if (ok(L) if o is None else o) and (L <= start or k[L] >= 1) else 0
+
+        fb_cache = []   # [free bonus names], or empty to recompute; cleared when held, k (0 -> 1) or a used bonus changes
 
         def free_b_names():
-            return [n for L in levels if bonus(L) for n in bonus_names(L, bonus(L)) if n not in used]
+            if not fb_cache:
+                fb_cache.append([n for L in levels if bonus(L) for n in bonus_names(L, bonus(L)) if n not in used])
+            return fb_cache[0]
 
         def free_start_names():
             return [n for L in levels if L <= start and ok(L) for n in start_checks_.get(L, []) if n not in used]
@@ -139,19 +153,17 @@ def plan_variant_pool(level_items, start, tokens_per_level, bonus_levels, precol
             best = None   # (gain, kind, key)
             for L in k:
                 if k[L] < per:
-                    before = (checks(L), bonus(L))
-                    k[L] += 1
-                    after = (checks(L), bonus(L))
-                    k[L] -= 1
-                    gain = (after[0] - before[0], after[1] - before[1])
+                    # One more unlock item for L opens one more check, and its bonus checks with the first.
+                    gain = ((1, bonus_levels.get(L, 0) if k[L] == 0 else 0)) if ok(L) else (0, 0)
                     if best is None or sum(gain) > sum(best[0]):
                         best = (gain, "token", L)
             if len(fb) + len(fs) >= (slack if len(pool_left) > 1 else 1):
                 for n in sorted(pool_left):
-                    before = [(checks(L), bonus(L)) for L in levels if n in level_items[L]]
-                    held.add(n)
-                    after = [(checks(L), bonus(L)) for L in levels if n in level_items[L]]
-                    held.discard(n)
+                    mine = levels_of.get(n, [])
+                    before = [(checks(L), bonus(L)) for L in mine]
+                    # The same with n held too, worked out without touching held (and so the ok cache).
+                    with_n = [all(x in held or x == n for x in level_items[L]) for L in mine]
+                    after = [(checks(L, o), bonus(L, o)) for L, o in zip(mine, with_n)]
                     gain = (sum(a[0] - b[0] for a, b in zip(after, before)),
                             sum(a[1] - b[1] for a, b in zip(after, before)))
                     if best is None or sum(gain) > sum(best[0]):
@@ -161,6 +173,8 @@ def plan_variant_pool(level_items, start, tokens_per_level, bonus_levels, precol
             _, kind, key = best
             if kind == "token":
                 k[key] += 1
+                if k[key] == 1:
+                    fb_cache.clear()
                 tokens_left -= 1
                 slot = None
                 if free_c > 0:
@@ -171,6 +185,8 @@ def plan_variant_pool(level_items, start, tokens_per_level, bonus_levels, precol
                     slot = fb[0]
                 if slot is not None:
                     used.add(slot)
+                    if slot in fb:
+                        fb_cache.clear()
                     if token_name:
                         where[token_name(key, k[key])] = slot   # pinned: the early chain has no room to improvise
             else:
@@ -180,6 +196,8 @@ def plan_variant_pool(level_items, start, tokens_per_level, bonus_levels, precol
                     free_c -= 1
                 where[key] = slot
                 held.add(key)
+                ok_cache.clear()
+                fb_cache.clear()
                 pool_left.discard(key)
             free_c += best[0][0]   # ordinary checks the step opened
         return where
