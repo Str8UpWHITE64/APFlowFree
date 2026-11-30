@@ -1377,7 +1377,9 @@ function mergeServerProgress(server){
     const srv = server[lvl];
     if (!srv || typeof srv !== 'object') continue;
     const loc = local[lvl] = local[lvl] || {};
+    const known = SERVER_DONE[lvl] = SERVER_DONE[lvl] || {};
     for (const s of Object.keys(srv)){
+      known[s] = Math.max(known[s] || 0, cellRank(srv[s]));
       if (cellRank(srv[s]) > cellRank(loc[s])) loc[s] = srv[s];
     }
   }
@@ -1411,6 +1413,94 @@ function saveSolvedLines(levelName, stageIdx){
   const entries = {};
   for (const c of Object.keys(cell)) if (Array.isArray(cell[c])) entries[c] = { p: cell[c], s: coopStamp(), c: COOP_CID };
   coopWrite(wipKey(levelName, stageIdx), entries);
+}
+
+/********************************
+ * Solves the server hasn't taken yet, kept across reloads
+ ********************************/
+// A solve is written here when it happens and removed once the server has it: its stage is solved in the
+// level's done key and the level's earned checks are all in checked_locations. A reload while the server
+// is down keeps the solve, and the next Connect merges it back and sends it. One key per server, slot and
+// seed (FF_HUB_unsent_<server>|<slot>|<seed>, value { t, stages: { level: { stageIdx: cell } } }), so a
+// solve never reaches another room. Every access reads localStorage fresh: co-op tabs share it.
+const UNSENT_PREFIX = LS_PREFIX + 'unsent_';
+const UNSENT_KEEP = 10;       // newest rooms kept; older leftovers (a room never rejoined) are dropped
+let connAddress = '';         // the server this page connected to, normalised (set by doConnect)
+let SERVER_DONE = {};         // { level: { stageIdx: rank } } as the server's done keys hold them, this connection
+let unsentReplay = false;     // stored solves were merged on Connected and their checks still need sending
+function normAddress(a){ return String(a || '').trim().toLowerCase().replace(/^wss?:\/\//, '').replace(/\/+$/, ''); }
+function unsentKey(){
+  if (!connAddress || !currentSlot || !roomSeed) return null;
+  return UNSENT_PREFIX + [connAddress, currentSlot, roomSeed].map(encodeURIComponent).join('|');
+}
+function unsentLoad(key){
+  try { const v = JSON.parse(lsGet(key) || 'null'); return (v && v.stages && typeof v.stages === 'object') ? v.stages : {}; }
+  catch { return {}; }
+}
+function unsentSave(key, stages){
+  for (const lvl of Object.keys(stages)) if (!Object.keys(stages[lvl] || {}).length) delete stages[lvl];
+  if (!Object.keys(stages).length){ lsRemove(key); return; }
+  lsSet(key, JSON.stringify({ t: Date.now(), stages }));
+  const all = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++){
+      const k = localStorage.key(i);
+      if (k && k.startsWith(UNSENT_PREFIX) && k !== key){ let t = 0; try { t = Number(JSON.parse(localStorage.getItem(k)).t) || 0; } catch {} all.push([t, k]); }
+    }
+  } catch {}
+  all.sort((a, b) => b[0] - a[0]);
+  for (const [, k] of all.slice(UNSENT_KEEP - 1)) lsRemove(k);
+}
+function rememberUnsentSolve(levelName, stageIdx, cell){
+  const key = unsentKey(); if (!key) return;
+  const stages = unsentLoad(key);
+  (stages[levelName] = stages[levelName] || {})[String(stageIdx)] = cell;
+  unsentSave(key, stages);
+}
+// On Connected: put this room's stored solves back into progress before the saved progress arrives, so the
+// Retrieved merge sees them as ahead of the server and writes them to the done keys.
+function mergeUnsentSolves(){
+  const key = unsentKey(); if (!key) return;
+  const stages = unsentLoad(key);
+  const prog = getProgress(currentSlot) || {};
+  let n = 0;
+  for (const lvl of Object.keys(stages)) for (const s of Object.keys(stages[lvl] || {})){
+    const loc = prog[lvl] = prog[lvl] || {};
+    if (cellRank(stages[lvl][s]) > cellRank(loc[s])) loc[s] = stages[lvl][s];
+    n++;
+  }
+  setProgress(currentSlot, prog);
+  if (n){ unsentReplay = true; slog('conn', `${n} stage${n === 1 ? '' : 's'} solved before a reload not yet on the server; sending`); }
+}
+function unsentReady(){ return isConnected && progressLoaded && Object.keys(locationNameToId || {}).length > 0; }
+// Once the save and the data package are in: send the stored levels' earned checks the server lacks.
+function replayUnsentSolves(){
+  if (!unsentReplay || !unsentReady()) return;
+  unsentReplay = false;
+  const key = unsentKey(); if (!key) return;
+  const ids = [];
+  for (const lvl of Object.keys(unsentLoad(key))){
+    const L = Number(String(lvl).replace(/\D+/g, ''));
+    if (L) for (const id of levelFulfilledIds(L)) if (!checkedLocations.has(Number(id))) ids.push(Number(id));
+  }
+  if (ids.length) sendLocationChecks(Array.from(new Set(ids)));
+  maybeSendGoalIfMet();
+}
+// Drop every stored solve the server now has.
+function ackUnsentSolves(){
+  if (!unsentReady()) return;
+  const key = unsentKey(); if (!key) return;
+  const raw = lsGet(key); if (raw == null) return;
+  const stages = unsentLoad(key);
+  let changed = false;
+  for (const lvl of Object.keys(stages)){
+    const L = Number(String(lvl).replace(/\D+/g, ''));
+    const checksIn = L > 0 && levelFulfilledIds(L).every(id => checkedLocations.has(Number(id)));
+    for (const s of Object.keys(stages[lvl] || {})){
+      if (checksIn && ((SERVER_DONE[lvl] || {})[s] || 0) >= 2){ delete stages[lvl][s]; changed = true; }
+    }
+  }
+  if (changed) unsentSave(key, stages);
 }
 
 /********************************
@@ -1653,43 +1743,40 @@ function maybeSendGoalIfMet(){
   sendStatusUpdate(30);
   sendSync();
 }
-function resendAllFulfilledChecks(){
-  const { nLevels, stagesPer } = getLevelInfo();
+// Every check level i's saved progress has earned (its stages, halves or whole level, plus its bonuses).
+function levelFulfilledIds(i){
+  const { stagesPer } = getLevelInfo();
   const sanity = getStageSanity();
-  const prog = getProgress(currentSlot) || {};
-  const pending = [];
-
-  for (let i=1; i<=nLevels; i++){
-    const levelName = `Level ${i}`;
-    const levelStages = prog[levelName] || {};
-    const completedCount = Object.keys(levelStages).length;
-
-    if (sanity === 3){
-      // send each completed stage's location if not sent
-      for (const kStr of Object.keys(levelStages)){
-        const k0 = Number(kStr);
-        const id = locIdByName(locName_StageComplete(i, k0+1));
-        if (id != null) pending.push(id);
-      }
-    } else if (sanity === 2){
-      const firstHalf = Math.max(1, Math.floor(stagesPer/2));
-      if (completedCount >= firstHalf){
-        const id1 = locIdByName(locName_LevelComplete(levelName));
-        if (id1 != null) pending.push(id1);
-      }
-      if (completedCount >= stagesPer){
-        const id2 = locIdByName(locName_LevelCheck2(levelName));
-        if (id2 != null) pending.push(id2);
-      }
-    } else {
-      // sanity === 1
-      if (completedCount >= stagesPer){
-        const id = locIdByName(locName_LevelComplete(levelName));
-        if (id != null) pending.push(id);
-      }
+  const levelName = `Level ${i}`;
+  const levelStages = (getProgress(currentSlot) || {})[levelName] || {};
+  const completedCount = Object.keys(levelStages).length;
+  const out = [];
+  if (sanity === 3){
+    for (const kStr of Object.keys(levelStages)){
+      const id = locIdByName(locName_StageComplete(i, Number(kStr) + 1));
+      if (id != null) out.push(id);
     }
-    pending.push(...levelBonusIds(levelName));
+  } else if (sanity === 2){
+    const firstHalf = Math.max(1, Math.floor(stagesPer/2));
+    if (completedCount >= firstHalf){
+      const id1 = locIdByName(locName_LevelComplete(levelName));
+      if (id1 != null) out.push(id1);
+    }
+    if (completedCount >= stagesPer){
+      const id2 = locIdByName(locName_LevelCheck2(levelName));
+      if (id2 != null) out.push(id2);
+    }
+  } else if (completedCount >= stagesPer){
+    const id = locIdByName(locName_LevelComplete(levelName));
+    if (id != null) out.push(id);
   }
+  out.push(...levelBonusIds(levelName));
+  return out;
+}
+function resendAllFulfilledChecks(){
+  const { nLevels } = getLevelInfo();
+  const pending = [];
+  for (let i=1; i<=nLevels; i++) pending.push(...levelFulfilledIds(i));
 
   if (pending.length){
     const unique = Array.from(new Set(pending.map(Number)));
@@ -2076,6 +2163,8 @@ WS.onMessage((msgs)=>{
       SOLVE_RECEIVED = 0; SKIP_RECEIVED = 0;
       consumablesLoaded = false;
       progressLoaded = false; // prefetch waits for the save, or it would build boards already solved
+      SERVER_DONE = {}; unsentReplay = false;
+      mergeUnsentSolves(); // solves from before a reload that this room's server never got
       PENDING_TRAP_ITEMS = [];
       LOCATION_ITEMS = {};   // re-scout reward previews fresh for this connection
       HINT_SCOUTED = new Set(); // re-send unlocked-puzzle hints fresh for this connection
@@ -2129,6 +2218,7 @@ WS.onMessage((msgs)=>{
       }
       maybeFireTraps(); // names are now available; fire any queued traps once
       syncCheckedLocations(); // location ids are mappable now; mark any already-checked stages done
+      replayUnsentSolves(); ackUnsentSolves();
       renderMenu();
       hintUnlockedPuzzles(); // share hints for every unlocked puzzle now that unlocks + maps are known
       prefetchOpenStages(openStageKeys().filter(k => !openBefore.has(k))); // just-unlocked boards first
@@ -2162,6 +2252,7 @@ WS.onMessage((msgs)=>{
         mergeServerSnapshot(results[keyName] || {}, perLevel);
         progressLoaded = true;
         syncCheckedLocations(); // merge any already-checked (solved-elsewhere / collected) stages
+        replayUnsentSolves(); ackUnsentSolves();
         logState();
         renderMenu();
         try { Player.hydrateFromSaved && Player.hydrateFromSaved(); } catch {}
@@ -2194,6 +2285,7 @@ WS.onMessage((msgs)=>{
         mergeServerProgress(lvl ? { [lvl]: msg.value || {} } : (msg.value || {}));
         renderMenu();
         maybeSendGoalIfMet();
+        ackUnsentSolves();
       }
       else if (k === usedKey('solve')) applyUsedCount('solve', msg.value);
       else if (k === usedKey('skip')) applyUsedCount('skip', msg.value);
@@ -2218,6 +2310,7 @@ WS.onMessage((msgs)=>{
       if (Array.isArray(msg.checked_locations) && msg.checked_locations.length){
         for (const id of msg.checked_locations) checkedLocations.add(Number(id));
         syncCheckedLocations();
+        ackUnsentSolves();
       }
     }
     else if(cmd==='Bounced'){
@@ -2259,6 +2352,7 @@ function doConnect(){
   if(!slot){ updateStatus('Enter a slot name', true); return }
   ITEMS_LOGGED = 0; PENDING_LOG_ITEMS = []; // fresh connect (maybe another slot): log its full history once
   progressMem = {}; // a fresh connect may be a different room with the same slot name — never merge across rooms
+  connAddress = normAddress(address); // with the slot and seed, names this room's store of unsent solves
   saveConfig({address, slot, password}); updateStatus('Connecting…');
   slog('config', `Server ${address}, slot ${slot}${password ? ', password set' : ', no password'}`);
   slog('conn', 'Connecting to ' + address);
@@ -4002,6 +4096,7 @@ function checkWin() {
       prog[STATE.meta.level] = prog[STATE.meta.level] || {};
       prog[STATE.meta.level][STATE.meta.stage] = STATE.paths || {};
       setProgress(STATE.meta.slot, prog);
+      rememberUnsentSolve(STATE.meta.level, STATE.meta.stage, STATE.paths || {}); // until the server has it
       slog('state', `Solved ${STATE.meta.level} Stage ${STATE.meta.stage + 1}`);
       pushSavedProgressToServer([[STATE.meta.level, STATE.meta.stage]]);
       if (!COOP.key) saveSolvedLines(STATE.meta.level, STATE.meta.stage); // co-op normally saves them
