@@ -244,6 +244,11 @@
     @keyframes ld-spin{ to{ transform:rotate(360deg); } }
 
     /* Trap notification toast */
+    /* Sideways phone with small cells: a note beside the board. It never takes touches. */
+    .rotate-hint{ position:absolute; z-index:5; display:none; pointer-events:none; max-width:170px; padding:8px 10px;
+      border-radius:10px; background:var(--card-bg); border:1px solid var(--panel-border); color:var(--muted);
+      font-size:12px; line-height:1.35; box-shadow:var(--panel-shadow) }
+    .rotate-hint.show{ display:block }
     #trapToast{ position:fixed; top:16px; left:50%; transform:translateX(-50%) translateY(-160%); z-index:10000;
       max-width:90vw; padding:12px 18px; border-radius:12px; background:#3a1020; border:1px solid #7a2540;
       color:#ffd7df; font:600 14px/1.3 system-ui,-apple-system,sans-serif; box-shadow:0 10px 30px rgba(0,0,0,.45);
@@ -344,6 +349,7 @@
           <div id="loadingOverlay" aria-hidden="true"><div class="ld-box"><div class="ld-spin"></div><div class="ld-txt" id="loadingText">Generating puzzle…</div></div></div>
         </div>
         <div id="trapToast" role="status" aria-live="polite"></div>
+        <div class="rotate-hint" id="rotateHint" role="note">Turn your phone upright for bigger cells</div>
         <div class="mobile-toolbar">
           <button class="btn" id="mobilePrev">← Prev</button>
           <button class="btn" id="mobileBack">Back</button>
@@ -3100,7 +3106,7 @@ function drawGrid(){
         const x1=x*CELL, y1=y*CELL;
         const cx = hex ? hexCenter(y, x)[0] : x1+CELL/2, cy = hex ? hexCenter(y, x)[1] : y1+CELL/2;
         ctx.fillStyle=color; ctx.strokeStyle=currentTheme.circleStroke; ctx.lineWidth=1.5;
-        ctx.beginPath(); ctx.arc(cx, cy, CELL/2-6, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+        ctx.beginPath(); ctx.arc(cx, cy, Math.max(CELL*0.3, CELL/2-6), 0, Math.PI*2); ctx.fill(); ctx.stroke();
         if (showLabels) drawEndpointLabel(color, cx, cy);
       }
     }
@@ -3252,6 +3258,26 @@ function resizeCanvas(rows, cols){
   ctx.setTransform(dpr, 0, 0, dpr, dpr*BOARD_PAD, dpr*BOARD_PAD);
   syncConfettiPosition();
 }
+// Below this cell size a sideways phone shows the "turn your phone upright" note.
+const ROTATE_HINT_CELL = 18;
+// Show or hide the note, placed left of the board where there is room (it never covers cells there),
+// else over the board's top-left corner; it ignores pointer events either way.
+function showRotateHint(show){
+  const el = document.getElementById('rotateHint'); if (!el) return;
+  el.classList.toggle('show', !!show);
+  if (!show) return;
+  const c = canvas.getBoundingClientRect();
+  const op = el.offsetParent || document.body, o = op.getBoundingClientRect();
+  const room = c.left - 16;
+  if (room >= 90){
+    el.style.maxWidth = Math.min(170, room) + 'px';
+    el.style.left = (c.left - o.left - 8 - el.offsetWidth) + 'px';
+  } else {
+    el.style.maxWidth = '170px';
+    el.style.left = (c.left - o.left + 4) + 'px';
+  }
+  el.style.top = (c.top - o.top) + 'px';
+}
 function recomputeCell(){
   if(!STATE.puzzle) return;
   const rows = STATE.puzzle.rows, cols = STATE.puzzle.cols;
@@ -3283,24 +3309,40 @@ function recomputeCell(){
     availW = Math.max(180, colW - wrapPad - 2);
     availH = Math.max(180, window.innerHeight - headerH - 24 - 2*12);
   }
+  // A phone held sideways is too short for 30 px cells: fit the board below the frame's real top so the
+  // whole board is on screen (the board can't be scrolled by touch), and let cells shrink to fit.
+  const phoneLandscape = !isSmall && isMobile && window.innerWidth > window.innerHeight
+    && !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+  let minCell = 30;
+  if (phoneLandscape){
+    const wrapTop = wrap.getBoundingClientRect().top + (window.scrollY || 0);
+    const ws = getComputedStyle(wrap);
+    const wrapPadY = (parseFloat(ws.paddingTop)||0) + (parseFloat(ws.paddingBottom)||0);
+    availH = Math.min(availH, window.innerHeight - wrapTop - wrapPadY);
+    minCell = 6;
+  }
 
   if (isHexBoard()){
     BOARD_PAD = 8;
     // Board size in cell widths: rows overlap by a quarter of a cell height.
     const bw = cols + 0.5, bh = (1.5 * rows + 0.5) / SQRT3;
     VIEW_ROT = false;
-    CELL = Math.max(30, Math.min(128, Math.floor(Math.min((availW - 2*BOARD_PAD) / bw, (availH - 2*BOARD_PAD) / bh))));
+    CELL = Math.max(minCell, Math.min(128, Math.floor(Math.min((availW - 2*BOARD_PAD) / bw, (availH - 2*BOARD_PAD) / bh))));
     resizeCanvas(bh, bw);
     drawGrid();
+    showRotateHint(phoneLandscape && CELL < ROTATE_HINT_CELL);
     return;
   }
   // Warp boards get 0.4 of a cell of margin for their tunnels, and never turn.
   if (STATE.puzzle.warps && STATE.puzzle.warps.length){
     VIEW_ROT = false;
-    CELL = Math.max(30, Math.min(128, Math.floor(Math.min(availW / (cols + 0.8), availH / (rows + 0.8)))));
+    // Below 20 px the margin stays at its 8 px minimum, so fit that too.
+    CELL = Math.max(minCell, Math.min(128, Math.floor(Math.min(availW / (cols + 0.8), availH / (rows + 0.8),
+                                                             (availW - 16) / cols, (availH - 16) / rows))));
     BOARD_PAD = Math.max(8, Math.round(CELL * 0.4));
     resizeCanvas(rows, cols);
     drawGrid();
+    showRotateHint(phoneLandscape && CELL < ROTATE_HINT_CELL);
     return;
   }
   BOARD_PAD = 8;
@@ -3311,9 +3353,10 @@ function recomputeCell(){
   const cellByBox = VIEW_ROT ? fit(cols, rows) : fit(rows, cols);
   // Bigger min so large boards stay readable (they scroll inside canvas-wrap if it ever overflows);
   // bigger max so small boards fill more of the space.
-  CELL = Math.max(30, Math.min(128, cellByBox));
+  CELL = Math.max(minCell, Math.min(128, cellByBox));
   if (VIEW_ROT) resizeCanvas(cols, rows); else resizeCanvas(rows, cols);
   drawGrid();
+  showRotateHint(phoneLandscape && CELL < ROTATE_HINT_CELL);
 }
 const ro = new ResizeObserver(()=> recomputeCell());
 ro.observe(document.getElementById('canvasWrap'));
