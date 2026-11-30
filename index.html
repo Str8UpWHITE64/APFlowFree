@@ -3321,6 +3321,9 @@ function recomputeCell(){
     availH = Math.min(availH, window.innerHeight - wrapTop - wrapPadY);
     minCell = 6;
   }
+  // An upright phone is too narrow for 30 px cells on the biggest boards (22x22 is 684 px): let cells
+  // shrink to fit the width. The board can't be scrolled by touch, so every cell has to be on screen.
+  if (isSmall) minCell = 6;
 
   if (isHexBoard()){
     BOARD_PAD = 8;
