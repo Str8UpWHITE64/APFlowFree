@@ -15,10 +15,15 @@ The first `starting_levels` levels are open from the start. Every other level ne
 | 2 | `Level N Stages First Half` and `Level N Stages Second Half` | `Complete Level N` and `Complete Level N Check 2` |
 | 3 | `Level N Stage S` for every stage | `Level N Stage S Complete` |
 
+With value 3 and `stage_unlock_block_size` above 1, the unlock items cover blocks of stages instead:
+`Level N Stages A-B` opens stages A to B, and each `Level N Stage S Complete` in the block needs it. The blocks
+start at stage 1 and the last one holds whatever is left (`Level N Stages 96-98` for 98 stages in blocks of 5).
+A last block of one stage uses `Level N Stage S`.
+
 With value 2, `Complete Level N` needs the first half. `Complete Level N Check 2` is sent once every stage in
 the level is done, so it needs both halves.
 
-An unlock item is never placed at the check it opens.
+An unlock item is never placed at a check it opens (with blocks, any check of its block).
 
 ## Variants
 
@@ -68,4 +73,5 @@ unbeatable.
 ## IDs
 
 Ids for levels and stages up to 20 are fixed so existing seeds keep working. Larger levels and stages, bonus
-checks and variant items use their own id ranges.
+checks and variant items use their own id ranges. The block items `Level N Stages A-B` are
+`4_000_000 + N * 100_000 + A * 1000 + B`.

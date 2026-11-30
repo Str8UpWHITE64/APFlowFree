@@ -9,6 +9,9 @@ MAX_STAGES = 100
 LEGACY_LEVELS = 20
 LEGACY_STAGES = 20
 
+# Stage Unlock Block Size (Stage Sanity 3): one item opens a block of this many stages.
+MAX_BLOCK_SIZE = 10
+
 
 class APFlowFreeItem(Item):
     game = "APFlowFree"
@@ -32,6 +35,23 @@ def stage_item_id(lvl, stg):
     if lvl <= LEGACY_LEVELS and stg <= LEGACY_STAGES:
         return 10000 + (lvl - 1) * LEGACY_STAGES + stg
     return 1_000_000 + lvl * 1000 + stg
+
+
+def stage_blocks(num_stages, size):
+    """The (first, last) stage of each unlock block of a level, in order. The last block holds whatever is
+    left, so it can be shorter. Size 1 gives one block per stage."""
+    size = max(1, size)
+    return [(a, min(a + size - 1, num_stages)) for a in range(1, num_stages + 1, size)]
+
+
+def block_item_name(lvl, first, last):
+    """Unlock item of a block: 'Level L Stages A-B'. A block of one stage is the ordinary 'Level L Stage S'."""
+    return f"Level {lvl} Stage {first}" if first == last else f"Level {lvl} Stages {first}-{last}"
+
+
+def block_item_id(lvl, first, last):
+    """Id of 'Level L Stages A-B' (A < B): its own band from 4_200_000, clear of every other item id."""
+    return 4_000_000 + lvl * 100_000 + first * 1000 + last
 
 
 def build_level_items(max_levels=MAX_LEVELS):
@@ -62,6 +82,19 @@ def build_stage_items(max_levels=MAX_LEVELS, max_stages=MAX_STAGES):
             item_id = stage_item_id(lvl, stg)
             items[f"Level {lvl} Stage {stg}"] = (item_id, ItemClassification.progression)
     return items
+
+
+def build_block_items(max_levels=MAX_LEVELS, max_stages=MAX_STAGES, max_block=MAX_BLOCK_SIZE):
+    """Stage Unlock Block Size 2+: 'Level L Stages A-B' for every block any stage count and block size can
+    make, including a shorter last block (for example 'Level 4 Stages 96-98' with 98 stages in blocks of 5)."""
+    pairs = set()
+    for size in range(2, max_block + 1):
+        for stages in range(2, max_stages + 1):
+            pairs.update((a, b) for a, b in stage_blocks(stages, size) if a < b)
+    return {
+        block_item_name(lvl, a, b): (block_item_id(lvl, a, b), ItemClassification.progression)
+        for lvl in range(2, max_levels + 1) for a, b in sorted(pairs)
+    }
 
 
 def build_filler_items():
@@ -104,6 +137,7 @@ def build_variant_items():
 ITEMS = build_level_items()
 ITEMS_B = build_half_items()
 ITEMS_C = build_stage_items()
+ITEMS_BLOCKS = build_block_items()
 ITEMS_FILLER = build_filler_items()
 ITEMS_TRAPS = build_trap_items()
 ITEMS_USEFUL = build_useful_items()

@@ -1,7 +1,7 @@
 import random
 
 from worlds.AutoWorld import World
-from .Items import ITEMS, ITEMS_B, ITEMS_C, ITEMS_FILLER, ITEMS_TRAPS, ITEMS_USEFUL, ITEMS_VARIANTS, APFlowFreeItem
+from .Items import ITEMS, ITEMS_B, ITEMS_C, ITEMS_BLOCKS, ITEMS_FILLER, ITEMS_TRAPS, ITEMS_USEFUL, ITEMS_VARIANTS, APFlowFreeItem, block_item_name, stage_blocks
 from .Locations import MAIN_LEVEL_COMPLETION_DICT, SECONDARY_LEVEL_COMPLETION_DICT, INDIVIDUAL_STAGE_COMPLETION_DICT, BONUS_LOCATION_DICT
 from .Options import APFlowFreeOptions
 from .Rules import apply_rules
@@ -21,6 +21,7 @@ class APFlowFreeWorld(World):
     item_name_to_id = {name: data[0] for name, data in ITEMS.items()}
     item_name_to_id.update({name: data[0] for name, data in ITEMS_B.items()})
     item_name_to_id.update({name: data[0] for name, data in ITEMS_C.items()})
+    item_name_to_id.update({name: data[0] for name, data in ITEMS_BLOCKS.items()})
     item_name_to_id.update({name: data[0] for name, data in ITEMS_FILLER.items()})
     item_name_to_id.update({name: data[0] for name, data in ITEMS_TRAPS.items()})
     item_name_to_id.update({name: data[0] for name, data in ITEMS_USEFUL.items()})
@@ -37,6 +38,7 @@ class APFlowFreeWorld(World):
     item_name_to_classification = {name: data[1] for name, data in ITEMS.items()}
     item_name_to_classification.update({name: data[1] for name, data in ITEMS_B.items()})
     item_name_to_classification.update({name: data[1] for name, data in ITEMS_C.items()})
+    item_name_to_classification.update({name: data[1] for name, data in ITEMS_BLOCKS.items()})
     item_name_to_classification.update({name: data[1] for name, data in ITEMS_FILLER.items()})
     item_name_to_classification.update({name: data[1] for name, data in ITEMS_TRAPS.items()})
     item_name_to_classification.update({name: data[1] for name, data in ITEMS_USEFUL.items()})
@@ -63,6 +65,8 @@ class APFlowFreeWorld(World):
         o.levels.value = slot["number_of_levels"]
         o.stages_per_level.value = slot["stages_per_level"]
         o.stage_sanity.value = slot["stage_sanity"]
+        # Left out of the slot data at the default (1), like older versions.
+        o.stage_unlock_block_size.value = slot.get("stage_unlock_block_size", 1)
         o.starting_levels.value = slot["starting_levels"]
         o.goal.value = slot["goal"]
         o.goal_percentage.value = slot["goal_percentage"]
@@ -89,6 +93,11 @@ class APFlowFreeWorld(World):
                 rng, o.levels.value, o.min_pairs.value, o.max_pairs.value, o.difficulty_curve.current_key,
                 o.puzzle_variants.value, bool(o.combine_variants.value), bool(o.classic_first_level.value))
         num_levels = o.levels.value
+        # Stage Sanity 3 unlock blocks: (first, last) stage of each, the same for every level. Block size 1
+        # (and Stage Sanity 1/2) gives one block per stage.
+        self.block_size = o.stage_unlock_block_size.value if o.stage_sanity.value == 3 else 1
+        self.stage_blocks = stage_blocks(o.stages_per_level.value, self.block_size)
+        self.stage_block_of = {S: (a, b) for a, b in self.stage_blocks for S in range(a, b + 1)}
         # Unlock items each level needs. Those used on free starting levels are given at the start.
         self.level_variant_items = {L: (level_items(v) if o.variant_unlock_items.value else [])
                                     for L, v in self.level_variants.items()}
@@ -100,7 +109,10 @@ class APFlowFreeWorld(World):
         # Which variant items fit in the multiworld: plan_variant_pool walks the fill to check each has a
         # reachable bonus check to sit in, and picks that check. The ones first needed latest are tried
         # first; any that don't fit start in the inventory. Own RNG again, so seeds are untouched.
+        # Unlock items per level; with unlock blocks, the number of checks each one opens instead.
         per_level = {1: 1, 2: 2}.get(o.stage_sanity.value, o.stages_per_level.value)
+        if self.block_size > 1:
+            per_level = [b - a + 1 for a, b in self.stage_blocks]
         first = {}
         for L in range(1, num_levels + 1):
             for n in self.level_variant_items[L]:
@@ -109,7 +121,7 @@ class APFlowFreeWorld(World):
         sanity = o.stage_sanity.value
         token_name = (lambda L, i: f"Level {L} Stages") if sanity == 1 else (
             (lambda L, i: f"Level {L} Stages {'First' if i == 1 else 'Second'} Half") if sanity == 2 else
-            (lambda L, i: f"Level {L} Stage {i}"))
+            (lambda L, i: block_item_name(L, *self.stage_blocks[i - 1])))
         stages = o.stages_per_level.value
         start_checks = {L: ([f"Complete Level {L}"] if sanity == 1 else
                             [f"Complete Level {L}", f"Complete Level {L} Check 2"] if sanity == 2 else
@@ -141,6 +153,10 @@ class APFlowFreeWorld(World):
             return True
         return False
 
+    def stage_item_name(self, lvl, stg):
+        """Stage Sanity 3: the unlock item that opens stage stg of level lvl (its block's item)."""
+        return block_item_name(lvl, *self.stage_block_of[stg])
+
     def get_filler_item_name(self) -> str:
         # Used by item links / plando to pad the pool; the default could pick a level unlock.
         return "Flow Bonus"
@@ -170,8 +186,8 @@ class APFlowFreeWorld(World):
 
         elif stage_sanity == 3:
             for i in range(start + 1, num_levels + 1):
-                for j in range(1, num_stages + 1):
-                    selected_names.append(f"Level {i} Stage {j}")
+                for a, b in self.stage_blocks:
+                    selected_names.append(block_item_name(i, a, b))
 
         # Create the base item pool using the defined stage items.
         itempool = [self.create_item(name) for name in selected_names if name not in self.pinned_tokens]
@@ -286,6 +302,9 @@ class APFlowFreeWorld(World):
             'world_version': self.world_version.as_simple_string(),
             'seeds': seeds
         }
+        # Stage Sanity 3 unlock blocks. Left out at the default (1), so such slot data matches older versions.
+        if self.block_size > 1:
+            slot_data['stage_unlock_block_size'] = self.block_size
         # Variants: a table of variant strings plus, per level, an index into it for every stage.
         # Left out entirely when every level is classic, so such slot data matches older versions.
         if any(self.level_variants.values()):

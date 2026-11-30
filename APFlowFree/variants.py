@@ -99,12 +99,20 @@ def plan_variant_pool(level_items, start, tokens_per_level, bonus_levels, precol
     The bonus check each kept item sits in is picked with rng from those free at that point in the walk.
     (The world places them there itself: left to the random fill, a chain this tight often dead-ends.)
 
+    tokens_per_level can also be a list: how many checks each of a level's unlock items opens, in order
+    (Stage Unlock Block Size). A plain number n means n unlock items that open one check each.
+
     level_items: {level: [variant item names]}; precollected: names already in the starting inventory.
     Returns (kept names, names that start in the inventory instead, {item name: location name}) for the
     kept variant items and the pinned unlock items.
     """
     levels = sorted(level_items)
-    per = tokens_per_level
+    sizes = list(tokens_per_level) if isinstance(tokens_per_level, (list, tuple)) else [1] * tokens_per_level
+    per = len(sizes)   # unlock items per level; sizes[i]: checks the (i+1)-th one opens
+    opened = [0]   # opened[n]: checks open once a level holds n unlock items
+    for size in sizes:
+        opened.append(opened[-1] + size)
+    full = opened[-1]
     # Levels needing two variant items make the chain much harder for the fill, so keep spare checks then.
     slack = 3 if any(len(v) > 1 for v in level_items.values()) else 1
 
@@ -131,7 +139,7 @@ def plan_variant_pool(level_items, start, tokens_per_level, bonus_levels, precol
             return v
 
         def checks(L, o=None):
-            return (per if L <= start else k[L]) if (ok(L) if o is None else o) else 0
+            return (full if L <= start else opened[k[L]]) if (ok(L) if o is None else o) else 0
 
         def bonus(L, o=None):
             return bonus_levels.get(L, 0) if (ok(L) if o is None else o) and (L <= start or k[L] >= 1) else 0
@@ -153,8 +161,8 @@ def plan_variant_pool(level_items, start, tokens_per_level, bonus_levels, precol
             best = None   # (gain, kind, key)
             for L in k:
                 if k[L] < per:
-                    # One more unlock item for L opens one more check, and its bonus checks with the first.
-                    gain = ((1, bonus_levels.get(L, 0) if k[L] == 0 else 0)) if ok(L) else (0, 0)
+                    # One more unlock item for L opens its block of checks, and the bonus checks with the first.
+                    gain = ((sizes[k[L]], bonus_levels.get(L, 0) if k[L] == 0 else 0)) if ok(L) else (0, 0)
                     if best is None or sum(gain) > sum(best[0]):
                         best = (gain, "token", L)
             if len(fb) + len(fs) >= (slack if len(pool_left) > 1 else 1):

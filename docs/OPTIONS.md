@@ -11,12 +11,20 @@ take the number shown.
 | `stages_per_level` | 1-100 | 10 | Number of stages (boards) in each level. |
 | `starting_levels` | 1-50 | 1 | Levels open from the start with no unlock item. Capped at `levels`. |
 | `stage_sanity` | 1, 2, 3 | 1 | How the stages are locked (see below). |
+| `stage_unlock_block_size` | 1-10 | 1 | Stage sanity 3 only: how many stages one unlock item opens (see below). |
 
 `stage_sanity` values:
 
 1. One unlock item per level holds all of its stages.
 2. Each level is split in two: the first half of the stages and the second half, each with its own item.
 3. Every stage has its own item. Large worlds add a lot of items (20 levels of 20 stages is 400).
+
+`stage_unlock_block_size` groups the stage sanity 3 items. With 5, one item opens five stages: a level of 12
+stages has `Level N Stages 1-5`, `Level N Stages 6-10` and `Level N Stages 11-12`. The last block holds whatever
+is left, and a block of one stage uses the usual `Level N Stage S` item. 1 keeps one item per stage. The spots
+the blocks free up get filler, or helpers and traps as set below. Big worlds generate much faster with blocks:
+50 levels of 100 stages take seconds with blocks of 5, against minutes with one item per stage. It is ignored on
+stage sanity 1 and 2.
 
 ## Goal
 

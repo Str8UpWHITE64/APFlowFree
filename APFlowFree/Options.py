@@ -26,6 +26,16 @@ class StageSanity(Choice):
     option_3 = 3
     default = 1
 
+class StageUnlockBlockSize(Range):
+    """Stage Sanity 3 only: how many stages one unlock item opens. 1 gives every stage its own item.
+    With 5, a level of 12 stages has the items 'Level N Stages 1-5', 'Level N Stages 6-10' and
+    'Level N Stages 11-12'. Fewer unlock items make big worlds much faster to generate; the freed spots
+    become filler, traps or helpers. Ignored on Stage Sanity 1 and 2."""
+    display_name = "Stage Unlock Block Size"
+    range_start = 1
+    range_end = 10
+    default = 1
+
 class StrictMode(Choice):
     """Customize whether strict mode is enabled.\n
     Strict mode prevents a puzzle from being marked as complete if any of the lines run parallel to themselves. This should force the player to solve the puzzle closer to how the puzzle was generated.\n
@@ -153,6 +163,7 @@ class APFlowFreeOptions(PerGameCommonOptions):
     levels: Levels
     stages_per_level: StagesPerLevel
     stage_sanity: StageSanity
+    stage_unlock_block_size: StageUnlockBlockSize
     strict_mode: StrictMode
     goal: Goal
     goal_percentage: GoalPercentage

@@ -922,6 +922,12 @@ function applyUnlockFromItemName(itemName){
     unlockStageRange(L, a, b);
     return true;
   }
+  // Stage Unlock Block Size: one item opens a block of stages, e.g. "Level 4 Stages 6-10".
+  if ((m = itemName.match(/^Level\s+(\d+)\s+Stages\s+(\d+)-(\d+)$/i))){
+    const L = `Level ${Number(m[1])}`;
+    unlockStageRange(L, Number(m[2]), Number(m[3]));
+    return true;
+  }
   if ((m = itemName.match(/^Level\s+(\d+)\s+Stage\s+(\d+)$/i))){
     const L = `Level ${Number(m[1])}`;
     const S = Number(m[2]);

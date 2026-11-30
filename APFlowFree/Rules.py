@@ -1,6 +1,6 @@
 from BaseClasses import MultiWorld, ItemClassification
 from worlds.generic.Rules import add_item_rule
-from .Items import APFlowFreeItem
+from .Items import APFlowFreeItem, block_item_name
 import re
 
 
@@ -54,11 +54,12 @@ def apply_rules(multiworld: MultiWorld, player: int):
             need[f"Complete Level {L} Check 2"] = [item_first, item_second]
 
     elif stage_sanity == 3:
-        # Items: "Level N Stage S" (N = 2..num_levels, S = 1..num_stages)
+        # Items: "Level N Stage S" (N = 2..num_levels, S = 1..num_stages), or with Stage Unlock Block Size
+        # one item per block, "Level N Stages A-B" (a block of one stage keeps "Level N Stage S")
         # Locations: "Level N Stage S Complete" (N = 1..num_levels, S = 1..num_stages)
         for L in range(starting_levels + 1, num_levels + 1):
             for S in range(1, num_stages + 1):
-                need[f"Level {L} Stage {S} Complete"] = [f"Level {L} Stage {S}"]
+                need[f"Level {L} Stage {S} Complete"] = [world.stage_item_name(L, S)]
 
     # Variant levels: every location of the level also needs that variant's unlock item(s). On Stage
     # Sanity 1/2 that includes the level-completion checks, since those need the level's stages done.
@@ -82,7 +83,7 @@ def apply_rules(multiworld: MultiWorld, player: int):
         elif stage_sanity == 2:
             opening = (f"Level {L} Stages First Half",)
         else:
-            opening = tuple(f"Level {L} Stage {S}" for S in range(1, num_stages + 1))
+            opening = tuple(block_item_name(L, a, b) for a, b in world.stage_blocks)
         variant_need = tuple(world.level_variant_items[L])
         multiworld.get_location(loc_name, player).access_rule = (
             lambda state, n=opening, v=variant_need: state.has_all(v, player) and (not n or state.has_any(n, player)))
@@ -132,7 +133,7 @@ def apply_rules(multiworld: MultiWorld, player: int):
         if m:
             lvl = int(m.group(1))
             if lvl > starting_levels:
-                req_items.add(f"Level {lvl} Stage {m.group(2)}")
+                req_items.add(world.stage_item_name(lvl, int(m.group(2))))
         else:
             m = re.match(r"Complete Level (\d+)( Check 2)?$", loc_name)
             lvl = int(m.group(1))
@@ -171,8 +172,8 @@ def apply_rules(multiworld: MultiWorld, player: int):
         L = int(re.search(r"Level (\d+)", loc_name).group(1))
         if L > starting_levels:
             if stage_sanity == 3:
-                for S in range(1, num_stages + 1):
-                    _forbid_item_at_location(f"Level {L} Stage {S}", loc_name)
+                for a, b in world.stage_blocks:
+                    _forbid_item_at_location(block_item_name(L, a, b), loc_name)
             else:
                 _forbid_item_at_location(f"Level {L} Stages" if stage_sanity == 1 else f"Level {L} Stages First Half", loc_name)
 
@@ -189,4 +190,4 @@ def apply_rules(multiworld: MultiWorld, player: int):
     elif stage_sanity == 3:
         for L in range(starting_levels + 1, num_levels + 1):
             for S in range(1, num_stages + 1):
-                _forbid_item_at_location(f"Level {L} Stage {S}", f"Level {L} Stage {S} Complete")
+                _forbid_item_at_location(world.stage_item_name(L, S), f"Level {L} Stage {S} Complete")

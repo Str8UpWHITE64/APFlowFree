@@ -165,8 +165,8 @@ class TestIdsStable(FlowTestBase):
         self.assertEqual(band, set(range(16001, 16007)))
         others = {v for k, v in ids.items() if not k.endswith(" Boards")}
         self.assertFalse(band & others)
-        # Everything outside the stage bands (1_000_000+ and 2_000_000+) stays below them.
-        stage_item = re.compile(r"Level \d+ Stage \d+$")
+        # Everything outside the stage bands (1_000_000+, 2_000_000+ and the 4_200_000+ blocks) stays below them.
+        stage_item = re.compile(r"Level \d+ (Stage \d+|Stages \d+-\d+)$")
         self.assertTrue(all(i < 1_000_000 for k, i in ids.items() if not stage_item.match(k)))
 
 
@@ -214,8 +214,9 @@ class TestRaisedCaps(FlowTestBase):
         self.assertEqual(len(set(items.values())), len(items))
         self.assertEqual(len(set(locs.values())), len(locs))
         # 49 levels (2-50) x 100 stage items, 50 level items ("Level 1 Stages" is shared with the
-        # stage-sanity table), 100 half items, 1 filler, 4 traps, 2 helpers, 6 variants
-        self.assertEqual(len(items), 49 * 100 + 50 + 100 + 1 + 4 + 2 + 6)
+        # stage-sanity table), 100 half items, 1 filler, 4 traps, 2 helpers, 6 variants, and 380 unlock
+        # blocks per level for Stage Unlock Block Size (see TestBlockIds)
+        self.assertEqual(len(items), 49 * 100 + 50 + 100 + 1 + 4 + 2 + 6 + 49 * 380)
         self.assertEqual(len(locs), 50 * 100 + 50 + 50 + 100)   # + two bonus checks per level
 
     def test_lookup_tables_are_complete(self):
@@ -644,3 +645,255 @@ class TestUniversalTrackerRebuild(unittest.TestCase):
         self.assertNotIn("variants", slot_data)
         tracker = self.rebuild(slot_data, seed=77)
         self.assertEqual(tracker.level_variants, {L: "" for L in range(1, 5)})
+
+
+# ---------------------------------------------------------------------------------------------------
+# Stage Unlock Block Size (Stage Sanity 3): one unlock item opens a block of stages.
+# ---------------------------------------------------------------------------------------------------
+from ..Items import MAX_BLOCK_SIZE, block_item_id, block_item_name, stage_blocks  # noqa: E402
+
+
+class TestBlockIds(FlowTestBase):
+    # Digests of every (name, id) pair that existed before the block items: items and locations.
+    PRE_BLOCK_ITEMS = ("eb3502e40142585d67bd29408d25ecd9d0b32d6da3a499b4b821b21d4c5eaa95", 5063)
+    LOCATIONS = ("952887472584eeff19b41c93a3d174c11f6a31f09bad1a1fc5a78b6129e537e8", 5200)
+    BLOCK_NAME = re.compile(r"Level (\d+) Stages (\d+)-(\d+)$")
+
+    @staticmethod
+    def digest(d):
+        import hashlib
+        import json
+        return hashlib.sha256(json.dumps(sorted(d.items())).encode()).hexdigest(), len(d)
+
+    def test_existing_ids_pinned(self):
+        items = {k: v for k, v in self.world.item_name_to_id.items() if not self.BLOCK_NAME.match(k)}
+        self.assertEqual(self.digest(items), self.PRE_BLOCK_ITEMS)
+        self.assertEqual(self.digest(dict(self.world.location_name_to_id)), self.LOCATIONS)
+
+    def test_block_band(self):
+        ids = self.world.item_name_to_id
+        self.assertEqual(ids["Level 2 Stages 1-2"], 4_201_002)
+        self.assertEqual(ids["Level 4 Stages 1-5"], 4_401_005)
+        self.assertEqual(ids["Level 4 Stages 96-100"], 4_496_100)
+        self.assertEqual(ids["Level 50 Stages 91-100"], 9_091_100)
+        blocks = {k: v for k, v in ids.items() if self.BLOCK_NAME.match(k)}
+        others = set(ids.values()) - set(blocks.values())
+        self.assertEqual(len(blocks), 49 * 380)
+        self.assertTrue(all(4_200_000 < v < 10_000_000 for v in blocks.values()))
+        self.assertTrue(all(v < 4_000_000 for v in others))
+        self.assertEqual(len(set(ids.values())), len(ids))
+        for name, i in blocks.items():
+            L, a, b = map(int, self.BLOCK_NAME.match(name).groups())
+            self.assertEqual(i, 4_000_000 + L * 100_000 + a * 1000 + b, name)
+            self.assertTrue(2 <= L <= 50 and 1 <= a < b <= 100 and b - a < MAX_BLOCK_SIZE, name)
+            self.assertEqual(self.world.item_name_to_classification[name], ItemClassification.progression)
+
+    def test_every_block_has_an_item(self):
+        ids = self.world.item_name_to_id
+        for size in range(1, MAX_BLOCK_SIZE + 1):
+            for stages in range(1, 101):
+                for a, b in stage_blocks(stages, size):
+                    self.assertEqual(ids[block_item_name(50, a, b)], block_item_id(50, a, b) if a < b
+                                     else ids[f"Level 50 Stage {a}"])
+        self.assertNotIn("Level 1 Stages 1-5", ids)
+        self.assertEqual(self.world.options.stage_unlock_block_size.range_end, MAX_BLOCK_SIZE)
+
+
+class TestStageBlocks(unittest.TestCase):
+    def test_blocks(self):
+        self.assertEqual(stage_blocks(12, 5), [(1, 5), (6, 10), (11, 12)])
+        self.assertEqual(stage_blocks(11, 5), [(1, 5), (6, 10), (11, 11)])
+        self.assertEqual(stage_blocks(10, 5), [(1, 5), (6, 10)])
+        self.assertEqual(stage_blocks(3, 1), [(1, 1), (2, 2), (3, 3)])
+        self.assertEqual(stage_blocks(3, 10), [(1, 3)])
+        self.assertEqual(block_item_name(4, 1, 5), "Level 4 Stages 1-5")
+        self.assertEqual(block_item_name(4, 11, 11), "Level 4 Stage 11")
+
+
+class TestBlockSizeDefaultUnchanged(unittest.TestCase):
+    """Block size 1 (explicit or left out) gives today's items, slot data and placements."""
+
+    def test_same_world(self):
+        from Fill import distribute_items_restrictive
+        wt = AutoWorldRegister.world_types["APFlowFree"]
+        opts = {"stage_sanity": 3, "levels": 6, "stages_per_level": 5, "starting_levels": 2, "trap_percentage": 40,
+                "puzzle_variants": ALL_VARIANTS, "combine_variants": True, "min_pairs": 3, "max_pairs": 12}
+        worlds = []
+        for extra in ({}, {"stage_unlock_block_size": 1}):
+            mw = setup_multiworld(wt, seed=31337, options={**opts, **extra})
+            distribute_items_restrictive(mw)
+            worlds.append(mw)
+        a, b = ({l.name: l.item.name for l in mw.get_locations(1)} for mw in worlds)
+        self.assertEqual(a, b)
+        self.assertEqual(worlds[0].worlds[1].fill_slot_data(), worlds[1].worlds[1].fill_slot_data())
+        self.assertNotIn("stage_unlock_block_size", worlds[0].worlds[1].fill_slot_data())
+        names = placed_names(worlds[0], 1)
+        stage_items = {f"Level {L} Stage {S}" for L in range(3, 7) for S in range(1, 6)}
+        self.assertEqual({n for n in names if re.match(r"Level \d+ Stages? \d", n)}, stage_items)
+
+    def test_ignored_off_sanity_3(self):
+        wt = AutoWorldRegister.world_types["APFlowFree"]
+        for san in (1, 2):
+            base = {"stage_sanity": san, "levels": 6, "stages_per_level": 5, "trap_percentage": 40}
+            a = setup_multiworld(wt, seed=8, options=base)
+            b = setup_multiworld(wt, seed=8, options={**base, "stage_unlock_block_size": 5})
+            self.assertEqual(sorted(i.name for i in a.itempool), sorted(i.name for i in b.itempool))
+            self.assertEqual(a.worlds[1].fill_slot_data(), b.worlds[1].fill_slot_data())
+
+
+class TestBlockPartialLast(FlowTestBase):
+    options = {"stage_sanity": 3, "levels": 4, "stages_per_level": 12, "stage_unlock_block_size": 5,
+               "starting_levels": 1}
+
+    def test_pool(self):
+        names = [i.name for i in self.multiworld.itempool if i.player == self.player]
+        for L in (2, 3, 4):
+            for n in (f"Level {L} Stages 1-5", f"Level {L} Stages 6-10", f"Level {L} Stages 11-12"):
+                self.assertEqual(names.count(n), 1, n)
+        self.assertFalse([n for n in names if re.match(r"Level \d+ Stage \d+$", n)])
+        # 48 stage checks hold 9 unlock items; the rest is filler.
+        self.assertEqual(sum(1 for n in names if n == "Flow Bonus"), 4 * 12 - 9)
+        self.assertEqual(self.world.fill_slot_data()["stage_unlock_block_size"], 5)
+
+    def test_block_rules(self):
+        self.assertTrue(self.reaches("Level 3 Stage 11 Complete", "Level 3 Stages 11-12"))
+        self.assertTrue(self.reaches("Level 3 Stage 12 Complete", "Level 3 Stages 11-12"))
+        self.assertFalse(self.reaches("Level 3 Stage 11 Complete", "Level 3 Stages 6-10"))
+        self.assertTrue(self.reaches("Level 3 Stage 6 Complete", "Level 3 Stages 6-10"))
+        self.assertFalse(self.reaches("Level 3 Stage 5 Complete", "Level 3 Stages 6-10"))
+        self.assertFalse(self.reaches("Level 3 Stage 1 Complete", "Level 2 Stages 1-5"))
+        self.assertTrue(self.reaches("Level 1 Stage 12 Complete"))
+
+    def test_goal_needs_every_block(self):
+        every = [f"Level {L} Stages {r}" for L in (2, 3, 4) for r in ("1-5", "6-10", "11-12")]
+        self.assertTrue(self.reaches("Complete All Levels", every))
+        for skip in every:
+            self.assertFalse(self.reaches("Complete All Levels", [n for n in every if n != skip]), skip)
+
+    def test_never_at_own_stages(self):
+        for L in (2, 3, 4):
+            for S in range(1, 13):
+                loc = self.multiworld.get_location(f"Level {L} Stage {S} Complete", self.player)
+                own = self.world.create_item(self.world.stage_item_name(L, S))
+                self.assertFalse(loc.item_rule(own), loc.name)
+
+
+class TestBlockSingleLast(FlowTestBase):
+    options = {"stage_sanity": 3, "levels": 3, "stages_per_level": 11, "stage_unlock_block_size": 5}
+
+    def test_last_block_is_the_stage_item(self):
+        names = [i.name for i in self.multiworld.itempool if i.player == self.player]
+        self.assertIn("Level 3 Stage 11", names)
+        self.assertTrue(self.reaches("Level 3 Stage 11 Complete", "Level 3 Stage 11"))
+        self.assertFalse(self.reaches("Level 3 Stage 10 Complete", "Level 3 Stage 11"))
+
+
+class TestBlockVariants(FlowTestBase):
+    options = {"stage_sanity": 3, "levels": 8, "stages_per_level": 7, "stage_unlock_block_size": 3,
+               "min_pairs": 6, "max_pairs": 12, "puzzle_variants": ["Holes"], "starting_levels": 1}
+
+    def test_block_and_variant_items(self):
+        w = self.world
+        L = next(L for L, v in w.level_variants.items()
+                 if v and L > 1 and not set(w.level_variant_items[L]) & w.variant_precollected)
+        self.assertFalse(self.reaches(f"Level {L} Stage 5 Complete", f"Level {L} Stages 4-6"))
+        self.assertTrue(self.reaches(f"Level {L} Stage 5 Complete", f"Level {L} Stages 4-6", "Hole Boards"))
+        self.assertFalse(self.reaches(f"Level {L} Bonus", "Hole Boards"))
+        self.assertTrue(self.reaches(f"Level {L} Bonus", f"Level {L} Stage 7", "Hole Boards"))
+
+
+class TestBlockPlanner(unittest.TestCase):
+    def test_explicit_single_sizes_match_default(self):
+        items = {1: [], 2: ["A"], 3: ["B"], 4: ["A", "B"], 5: []}
+        start = {1: [f"Level 1 Stage {S} Complete" for S in range(1, 4)]}
+        args = (items, 1)
+        rest = ({2: 1, 3: 1, 4: 2}, set(), ["B", "A"])
+        name = lambda L, i: f"T{L}.{i}"  # noqa: E731
+        self.assertEqual(plan_variant_pool(*args, 3, *rest, random.Random(3), start, name),
+                         plan_variant_pool(*args, [1, 1, 1], *rest, random.Random(3), start, name))
+
+    def test_blocks_open_more(self):
+        # One stage per level is too tight for both variant items; one block of three opens more checks.
+        items = {1: [], 2: ["A"], 3: ["B"]}
+        kept1, _, _ = plan_variant_pool(items, 1, 1, {2: 1, 3: 1}, set(), ["B", "A"], random.Random(1),
+                                        {1: ["Level 1 Stage 1 Complete"]})
+        kept3, _, _ = plan_variant_pool(items, 1, [3], {2: 1, 3: 1}, set(), ["B", "A"], random.Random(1),
+                                        {1: [f"Level 1 Stage {S} Complete" for S in range(1, 4)]})
+        self.assertLessEqual(len(kept1), len(kept3))
+        self.assertEqual(sorted(kept3), ["A", "B"])
+
+
+# Full generation (fill + beatability) with unlock blocks, across block size x goal.
+for _size in (2, 3, 5, 10):
+    for _goal in (1, 2, 3):
+        _name = f"TestGenBlocks_b{_size}_g{_goal}"
+        globals()[_name] = type(_name, (FlowTestBase,), {
+            "options": {"stage_sanity": 3, "stage_unlock_block_size": _size, "goal": _goal, "levels": 8,
+                        "stages_per_level": 7 + _size % 3, "min_pairs": 3, "max_pairs": 12, "starting_levels": 2,
+                        "trap_percentage": 30, "solve_random_pipe_count": 2, "puzzle_variants": ALL_VARIANTS,
+                        "combine_variants": _goal == 2},
+        })
+
+
+def _make_block_goal_rule_test(size, variants):
+    base = globals()["TestGoalRuleAllLocs_s3_" + ("var" if variants else "plain")]
+    name = f"TestGoalRuleAllLocs_blocks{size}_{'var' if variants else 'plain'}"
+    globals()[name] = type(name, (base,), {"options": {**base.options, "stages_per_level": 7,
+                                                       "stage_unlock_block_size": size}})
+
+
+for _size in (3, 5):
+    _make_block_goal_rule_test(_size, set())
+    _make_block_goal_rule_test(_size, {"Holes", "Hexes", "Warps"})
+
+
+class TestFillWithBlocks(unittest.TestCase):
+    """Real fill across block sizes x starting levels x combine x seeds."""
+
+    def test_fill_succeeds(self):
+        from Fill import distribute_items_restrictive
+        wt = AutoWorldRegister.world_types["APFlowFree"]
+        bad = []
+        for size in (2, 3, 4, 10):
+            for start in (1, 2):
+                for combine in (False, True):
+                    for seed in range(1, 41):
+                        opts = {"stage_sanity": 3, "stage_unlock_block_size": size, "levels": 8 + seed % 5,
+                                "stages_per_level": 3 + seed % 6, "min_pairs": 3, "max_pairs": 12,
+                                "starting_levels": start, "puzzle_variants": ALL_VARIANTS,
+                                "combine_variants": combine, "trap_percentage": 30}
+                        mw = setup_multiworld(wt, seed=seed, options=opts)
+                        try:
+                            distribute_items_restrictive(mw)
+                        except Exception as e:
+                            bad.append((size, start, combine, seed, str(e)[:300]))
+        self.assertEqual([b[:4] for b in bad], [], f"{len(bad)} failed")
+
+
+class TestUniversalTrackerBlocks(unittest.TestCase):
+    options = {**TestUniversalTrackerRebuild.options, "stages_per_level": 7, "stage_unlock_block_size": 3}
+    rebuild = TestUniversalTrackerRebuild.rebuild
+
+    def test_blocks_follow_slot_data(self):
+        wt = AutoWorldRegister.world_types["APFlowFree"]
+        real = setup_multiworld(wt, seed=4242, options=self.options).worlds[1]
+        tracker = self.rebuild(real.fill_slot_data(), seed=999)
+        self.assertEqual(tracker.block_size, 3)
+        self.assertEqual(tracker.stage_blocks, [(1, 3), (4, 6), (7, 7)])
+        self.assertEqual(tracker.level_variants, real.level_variants)
+        mw = tracker.multiworld
+        for L in range(3, 9):
+            loc = mw.get_location(f"Level {L} Stage 5 Complete", 1)
+            state = CollectionState(mw)
+            for n in tracker.level_variant_items[L]:
+                state.collect(tracker.create_item(n), True)
+            self.assertFalse(state.can_reach(loc, "Location", 1), L)
+            state.collect(tracker.create_item(f"Level {L} Stages 4-6"), True)
+            self.assertTrue(state.can_reach(loc, "Location", 1), L)
+
+    def test_no_block_size_in_slot_data(self):
+        wt = AutoWorldRegister.world_types["APFlowFree"]
+        real = setup_multiworld(wt, seed=5, options={**self.options, "stage_unlock_block_size": 1}).worlds[1]
+        sd = real.fill_slot_data()
+        self.assertNotIn("stage_unlock_block_size", sd)
+        self.assertEqual(self.rebuild(sd, seed=6).block_size, 1)
