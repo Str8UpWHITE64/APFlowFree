@@ -737,3 +737,94 @@ class TestStageSanityText(unittest.TestCase):
         self.assertEqual(len(quoted), 4, quoted)
         for name in quoted:
             self.assertIn(name.replace("Level N", "Level 2").replace("Stage S", "Stage 1"), world.item_name_to_id)
+
+
+GROUPS = ("Level Unlocks", "Traps", "Helpers")
+
+
+class TestItemGroups(unittest.TestCase):
+    """Item groups for '!hint', local_items, non_local_items and item links."""
+
+    def setUp(self):
+        from ..Items import ITEMS, ITEMS_B, ITEMS_BLOCKS, ITEMS_C, ITEMS_FILLER, ITEMS_TRAPS, ITEMS_USEFUL
+        self.wt = AutoWorldRegister.world_types["APFlowFree"]
+        self.groups = self.wt.item_name_groups
+        self.tables = dict(ITEMS=ITEMS, ITEMS_B=ITEMS_B, ITEMS_C=ITEMS_C, ITEMS_BLOCKS=ITEMS_BLOCKS,
+                           ITEMS_FILLER=ITEMS_FILLER, ITEMS_TRAPS=ITEMS_TRAPS, ITEMS_USEFUL=ITEMS_USEFUL)
+
+    def test_groups_hold_real_items(self):
+        for g in GROUPS:
+            self.assertIn(g, self.groups)
+            self.assertTrue(self.groups[g], g)
+            self.assertFalse(set(self.groups[g]) - set(self.wt.item_name_to_id), g)
+
+    def test_group_contents(self):
+        t = self.tables
+        self.assertEqual(set(self.groups["Level Unlocks"]), set(t["ITEMS"]) | set(t["ITEMS_B"]))
+        self.assertEqual(set(self.groups["Traps"]), set(t["ITEMS_TRAPS"]))
+        self.assertEqual(set(self.groups["Helpers"]), {"Solve Random Pipe", "Skip Puzzle"})
+        for name in ("Level 3 Stages", "Level 3 Stages First Half", "Level 1 Stages"):
+            self.assertIn(name, self.groups["Level Unlocks"])
+        self.assertNotIn("Stage Unlocks", self.groups)   # left out on purpose: data package size
+
+    def test_no_overlap_and_no_filler(self):
+        for i, a in enumerate(GROUPS):
+            for b in GROUPS[i + 1:]:
+                self.assertFalse(set(self.groups[a]) & set(self.groups[b]), (a, b))
+        grouped = set().union(*(self.groups[g] for g in GROUPS))
+        self.assertNotIn("Flow Bonus", grouped)
+        # Every item but filler and the per-stage and block items sits in exactly one group.
+        stage_items = (set(self.tables["ITEMS_C"]) - {"Level 1 Stages"}) | set(self.tables["ITEMS_BLOCKS"])
+        self.assertFalse(grouped & stage_items)
+        self.assertEqual(set(self.wt.item_name_to_id) - grouped, set(self.tables["ITEMS_FILLER"]) | stage_items)
+
+    def test_unlock_groups_are_progression(self):
+        cls = self.wt.item_name_to_classification
+        self.assertTrue(all(cls[n] == ItemClassification.progression for n in self.groups["Level Unlocks"]))
+        self.assertTrue(all(cls[n] == ItemClassification.trap for n in self.groups["Traps"]))
+        self.assertTrue(all(cls[n] == ItemClassification.useful for n in self.groups["Helpers"]))
+
+    def test_hint_lookup(self):
+        # The lookup MultiServer runs for '!hint <name>': fuzzy match over item and group names from the data
+        # package, then the group's items.
+        from Utils import get_intended_text
+        package = self.wt.get_data_package_data()
+        names = set(package["item_name_to_id"]) | set(package["item_name_groups"])
+        for typed, group in (("Traps", "Traps"), ("traps", "Traps"), ("Helpers", "Helpers"),
+                             ("Level Unlocks", "Level Unlocks")):
+            name, usable, _ = get_intended_text(typed, names)
+            self.assertTrue(usable, typed)
+            self.assertEqual(name, group)
+            self.assertEqual(set(package["item_name_groups"][name]), set(self.groups[group]))
+
+    def test_local_items_group_generates(self):
+        # Two players keep their traps and helpers at home and their level unlocks away. The groups pass the
+        # option check Generate runs, and the fill puts every one of those items where the option says.
+        from Fill import distribute_items_restrictive
+        from BaseClasses import PlandoOptions
+        from worlds.generic.Rules import locality_rules
+        opts = {"stage_sanity": 1, "levels": 6, "stages_per_level": 4, "starting_levels": 1,
+                "trap_percentage": 50, "solve_random_pipe_count": 2, "skip_puzzle_count": 2,
+                "local_items": ["Traps", "Helpers"], "non_local_items": ["Level Unlocks"]}
+        mw = setup_multiworld([self.wt, self.wt], steps=(), seed=77, options=opts)
+        for p in mw.player_ids:
+            o = mw.worlds[p].options
+            for opt in (o.local_items, o.non_local_items):
+                opt.verify(self.wt, mw.player_name[p], PlandoOptions.bosses)
+            self.assertEqual(o.local_items.value, set(self.groups["Traps"]) | set(self.groups["Helpers"]))
+        for step in gen_steps:
+            call_all(mw, step)
+        locality_rules(mw)
+        distribute_items_restrictive(mw)
+        seen = set()
+        for loc in mw.get_locations():
+            item = loc.item
+            if item is None or item.game != "APFlowFree" or item.code is None:
+                continue
+            if item.name in self.groups["Traps"] or item.name in self.groups["Helpers"]:
+                self.assertEqual(loc.player, item.player, item.name)
+                seen.add("local")
+            elif item.name in self.groups["Level Unlocks"]:
+                self.assertNotEqual(loc.player, item.player, item.name)
+                seen.add("non_local")
+        self.assertEqual(seen, {"local", "non_local"})

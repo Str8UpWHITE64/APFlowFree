@@ -41,6 +41,14 @@ class APFlowFreeWorld(World):
     item_name_to_classification.update({name: data[1] for name, data in ITEMS_TRAPS.items()})
     item_name_to_classification.update({name: data[1] for name, data in ITEMS_USEFUL.items()})
 
+    # Groups for '!hint Traps', local_items, non_local_items and item links. Filler has no group. The per-stage
+    # and block items have none either: about 23,500 names that would add over half a megabyte to the data package.
+    item_name_groups = {
+        "Level Unlocks": set(ITEMS) | set(ITEMS_B),
+        "Traps": set(ITEMS_TRAPS),
+        "Helpers": set(ITEMS_USEFUL),
+    }
+
     def create_item(self, name: str) -> APFlowFreeItem:
         """
         Create an instance of an APFlowFreeItem.

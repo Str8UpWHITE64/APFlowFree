@@ -72,3 +72,22 @@ items alone. The old `variant_unlock_items` option is still accepted but does no
 
 If the two helper counts together exceed the filler available, both are scaled down and keep their ratio.
 Traps are brief visual effects only. They never touch your saved progress or the logic.
+
+## Item groups
+
+These names stand for a whole set of items in `local_items`, `non_local_items`, item links and `!hint`:
+
+| Group | Items |
+| --- | --- |
+| `Level Unlocks` | "Level N Stages" and the "First Half" and "Second Half" items (stage sanity 1 and 2). |
+| `Traps` | Every trap. |
+| `Helpers` | "Solve Random Pipe" and "Skip Puzzle". |
+
+"Flow Bonus" is in no group. The stage sanity 3 items ("Level N Stage S" and "Level N Stages A-B") have no
+group either: there are about 23,500 of them, and a group would add over half a megabyte to the data package.
+Archipelago takes only item names in `start_inventory` and `start_inventory_from_pool`, not groups.
+
+```yaml
+APFlowFree:
+  local_items: ["Traps", "Helpers"]
+```
