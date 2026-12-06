@@ -106,6 +106,7 @@
     .badge{ padding:4px 8px; border-radius:999px; background:var(--badge-bg); color:var(--accent2); font-weight:600; font-size:12px }
     .row{ display:flex; gap:8px; flex-wrap:wrap }
     .btn{ background:var(--btn-bg); border:1px solid var(--btn-border); color:var(--ink); border-radius:10px; padding:10px 12px; cursor:pointer; font-weight:600 }
+    #undoBtn:disabled, #mobileUndo:disabled{ opacity:.45; cursor:default }
     .btn:hover{ background:var(--btn-hover-bg) }
     .btn.primary{ background:var(--btn-primary-bg); border-color:var(--btn-primary-border); color:var(--btn-primary-color) }
     .btn.warn{ background:var(--btn-warn-bg); border-color:var(--btn-warn-border); color:var(--btn-warn-color) }
@@ -234,6 +235,11 @@
       .mobile-toolbar .btn{ padding:8px 4px; font-size:12px; flex:1 1 0; min-width:0; text-align:center; white-space:nowrap }
       .mobile-toolbar #mobileNextUnsolved{ flex-grow:1.3 }
     }
+    @media (max-width: 360px){
+      .mobile-toolbar{ gap:2px }
+      .mobile-toolbar .btn{ padding:8px 1px; font-size:11px; min-height:34px }
+      .mobile-toolbar #mobileNextUnsolved{ flex-grow:1.5 }
+    }
 
     /* Loading / "generating puzzle" overlay (big boards can take a few seconds to build) */
     #loadingOverlay{ position:fixed; inset:0; z-index:9999; display:none; align-items:center; justify-content:center; background:rgba(8,11,20,.62); }
@@ -353,6 +359,7 @@
         <div class="mobile-toolbar">
           <button class="btn" id="mobilePrev">← Prev</button>
           <button class="btn" id="mobileBack">Back</button>
+          <button class="btn" id="mobileUndo" title="Undo the last stroke" disabled>Undo</button>
           <button class="btn" id="mobileReset">Reset</button>
           <button class="btn" id="mobileNext">Next →</button>
           <button class="btn" id="mobileNextUnsolved" title="Next unsolved stage">Unsolved ⇥</button>
@@ -364,6 +371,7 @@
               <li>Click a colored circle to select a color.</li>
               <li>Drag orthogonally to connect matching circles.</li>
               <li>Paths can be rewound by dragging back over them.</li>
+              <li>Ctrl+Z (Cmd+Z on a Mac) or Undo takes back your last stroke.</li>
               <li>Fill every cell and connect all pairs to win.</li>
             </ul>
           </div>
@@ -383,6 +391,7 @@
               <button class="btn" id="nextUnsolvedBtn" title="Jump to the next open stage you haven't finished">Next unsolved stage</button>
             </div>
             <div class="row" style="margin-top:8px">
+              <button class="btn" id="undoBtn" title="Undo the last stroke (Ctrl+Z)" disabled>Undo</button>
               <button class="btn" id="resetBtn">Reset board</button>
               <button class="btn" id="exportBtn">Export puzzle JSON</button>
             </div>
@@ -3495,6 +3504,7 @@ function getCellFromEvent(e) {
 
 function applySavedPathsToBoard(){
   if (!STATE.puzzle) return;
+  undoClear(); // a fresh visit (or reload of the saved lines) starts a fresh history
   if (COOP.loaded && Object.keys(COOP.entries).length){ coopApplyToBoard(); return; }
 
   const prog = getProgress(STATE.meta.slot) || {};
@@ -3768,13 +3778,76 @@ function coopLeave(){
 // —— Stroke state
 let ACTIVE_BASELINE = null; // Set of "y,x" for the committed path cells (for the active color)
 
+// —— Undo. Each finished stroke (and Reset) records the lines it changed, before and after. Undo puts the
+// newest record back. The history covers this stage visit only, and undoing never leaves the stage.
+const UNDO_MAX = 200;
+let UNDO = [];
+let STROKE_BEFORE = null; // the lines as they were when the current stroke began
+const copyPath = p => p ? p.map(q => [q[0], q[1]]) : null;
+function copyPaths(ps){ const o = {}; for (const c in ps) o[c] = copyPath(ps[c]); return o; }
+const samePath = (a, b) => JSON.stringify(a || null) === JSON.stringify(b || null);
+function undoButtons(){
+  for (const id of ['undoBtn', 'mobileUndo']){ const b = document.getElementById(id); if (b) b.disabled = !UNDO.length; }
+}
+function undoClear(){ UNDO = []; STROKE_BEFORE = null; undoButtons(); }
+// Record what changed in `colors` since `before`. A stroke only ever changes its own colour, so a
+// partner's line that lands mid-stroke is never part of the record.
+function undoRecord(before, colors){
+  if (!before || !STATE.puzzle) return;
+  const ch = {};
+  for (const c of colors) if (!samePath(before[c], STATE.paths[c])) ch[c] = { b: copyPath(before[c]), a: copyPath(STATE.paths[c]) };
+  if (!Object.keys(ch).length) return;
+  UNDO.push(ch);
+  if (UNDO.length > UNDO_MAX) UNDO.shift();
+  undoButtons();
+}
+function undoStroke(){
+  if (!STATE.puzzle || (STATE.active && STATE.current.length) || !UNDO.length) return false;   // not mid-drag
+  const ch = UNDO.pop();
+  undoButtons();
+  // Co-op: a partner may have redrawn these colours since, or drawn over where the old line was.
+  let ok = Object.keys(ch).every(c => samePath(STATE.paths[c], ch[c].a));
+  const next = copyPaths(STATE.paths);
+  for (const c in ch){ if (ch[c].b) next[c] = copyPath(ch[c].b); else delete next[c]; }
+  const owner = new Map();
+  for (const c in next){
+    if (!ok) break;
+    for (let i = 0; i < next[c].length; i++){
+      const k = slotKey(next[c], i), o = owner.get(k);
+      if (o && o !== c){ ok = false; break; }
+      owner.set(k, c);
+    }
+  }
+  if (!ok){ playerLog('Can\'t undo that: those lines have changed since.'); return false; }
+  STATE.paths = next;
+  rebuildGridStateFromPaths();
+  if (BANNER_TIMEOUT){ clearTimeout(BANNER_TIMEOUT); BANNER_TIMEOUT = null; }
+  document.getElementById('winBanner').classList.remove('show');
+  drawGrid();
+  coopPublish();
+  // The board may be whole again (undoing an erase), so check the win the same way a stroke does.
+  if (COOP.key){ if (!boardFilled()) COOP.celebrated = false; else if (!COOP.celebrated) checkWin(); }
+  else checkWin();
+  return true;
+}
+document.addEventListener('keydown', function(e){
+  if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || String(e.key).toLowerCase() !== 'z') return;
+  const view = document.getElementById('view-player');
+  if (!STATE.puzzle || !view || !view.classList.contains('show')) return;
+  const t = e.target;
+  if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return; // their own undo
+  e.preventDefault();
+  undoStroke();
+});
+
 canvas.addEventListener('pointerup', function(e){ if (!e.isPrimary) return; finishStroke(); });
 canvas.addEventListener('pointercancel', function(e){
   if (!e.isPrimary || !STATE.puzzle) return;
-  const color = STATE.active;
+  const color = STATE.active, before = STROKE_BEFORE;
+  STROKE_BEFORE = null;
   STATE.active = null; STATE.current = []; STATE.hasReachedEnd = false; ACTIVE_BASELINE=null;
   rebuildGridStateFromPaths(); drawGrid();
-  if (color){ coopEndStroke(color); coopPublish(); }
+  if (color){ undoRecord(before, [color]); coopEndStroke(color); coopPublish(); }
 });
 canvas.addEventListener('pointerdown', function(e){
   if (!STATE.puzzle || !e.isPrimary) return;
@@ -3792,6 +3865,7 @@ canvas.addEventListener('pointerdown', function(e){
   // Select color and build a working path from the touched point
   STATE.active = val; STATE.warpPause = false;
   STATE.hasReachedEnd = false;
+  STROKE_BEFORE = copyPaths(STATE.paths);
 
   const heldPath = held ? STATE.paths[val].slice() : null;
   clearPathForColor(STATE.active);
@@ -3977,9 +4051,10 @@ function rebuildGridForColor(color){
 }
 
 function finishStroke() {
-  const color = STATE.active;
+  const color = STATE.active, before = STROKE_BEFORE;
+  STROKE_BEFORE = null;
   finishStrokeLocal();
-  if (color){ coopEndStroke(color); coopPublish(); }
+  if (color){ undoRecord(before, [color]); coopEndStroke(color); coopPublish(); }
 }
 function finishStrokeLocal() {
   if (!STATE.active || STATE.current.length < 2) {
@@ -4006,7 +4081,8 @@ function finishStrokeLocal() {
         if (STATE.gridState[y][x] === STATE.active) STATE.gridState[y][x] = null;
       }
     }
-    STATE.current = []; ACTIVE_BASELINE=null; drawGrid(); return;
+    // Drop the colour too: a stale STATE.active blocked undo and hid a partner's line of that colour in co-op.
+    STATE.active = null; STATE.current = []; STATE.hasReachedEnd = false; ACTIVE_BASELINE=null; drawGrid(); return;
   }
 
   // Commit
@@ -4231,6 +4307,7 @@ function unloadBoard(){
   document.getElementById('winBanner').classList.remove('show');
   STATE.puzzle = null; STATE.paths = {}; STATE.gridState = [];
   STATE.active = null; STATE.current = []; STATE.hasReachedEnd = false; ACTIVE_BASELINE = null;
+  undoClear();
   ctx.save(); ctx.setTransform(1,0,0,1,0,0); ctx.clearRect(0,0,canvas.width,canvas.height); ctx.restore();
   document.getElementById('serverInfo').textContent = `${STATE.meta.level || '—'} • Stage ${Number(STATE.meta.stage)+1} • Generating…`;
   updatePrevNextButtons();
@@ -4262,12 +4339,16 @@ function unloadBoard(){
   // Player buttons
   function resetBoard(){
     if(!STATE.puzzle) return;
+    const before = copyPaths(STATE.paths);
     STATE.paths={}; STATE.gridState=Array.from({length:STATE.puzzle.rows},()=> Array(STATE.puzzle.cols).fill(null));
     if (BANNER_TIMEOUT){ clearTimeout(BANNER_TIMEOUT); BANNER_TIMEOUT = null; }
     drawGrid(); document.getElementById('winBanner').classList.remove('show'); playerLog('Board reset');
+    undoRecord(before, Object.keys(before)); // Reset can be undone like a stroke
     coopPublish();
   }
   document.getElementById('resetBtn').addEventListener('click', resetBoard);
+  document.getElementById('undoBtn').addEventListener('click', undoStroke);
+  document.getElementById('mobileUndo').addEventListener('click', undoStroke);
   document.getElementById('exportBtn').addEventListener('click', ()=>{
     if(!STATE.puzzle) return;
     const payload={...STATE.puzzle, meta:STATE.meta};
@@ -4304,6 +4385,7 @@ function unloadBoard(){
     STATE.paths = {};
     STATE.gridState = Array.from({length: STATE.puzzle.rows}, ()=> Array(STATE.puzzle.cols).fill(null));
     STATE.active = null; STATE.current = []; STATE.hasReachedEnd = false; ACTIVE_BASELINE = null;
+    undoClear(); // a Board Clear trap can't be undone
     if (BANNER_TIMEOUT){ clearTimeout(BANNER_TIMEOUT); BANNER_TIMEOUT = null; }
     document.getElementById('winBanner').classList.remove('show');
     drawGrid();
@@ -4410,6 +4492,7 @@ function unloadBoard(){
     for (const c of colors){ if (c===color) continue; const p=STATE.paths[c]; if (p && p.some((_, i)=>cells.has(slotKey(p, i)))) delete STATE.paths[c]; }
     STATE.paths[color] = path;
     STATE.active=null; STATE.current=[]; STATE.hasReachedEnd=false; ACTIVE_BASELINE=null;
+    undoClear(); // the helper's pipe stays: undo can't take it (or the lines it replaced) back
     rebuildGridStateFromPaths();
     drawGrid(); checkWin(); coopPublish();
     return true;
@@ -4427,7 +4510,7 @@ function unloadBoard(){
     rebuildGridStateFromPaths();
     // Only commit (and let the caller spend a charge) if it actually registered a win. A board whose
     // canonical solution is self-parallel under strict mode would be rejected — revert and report false.
-    if (checkWin()){ drawGrid(); coopPublish(); return true; }
+    if (checkWin()){ undoClear(); drawGrid(); coopPublish(); return true; }
     STATE.paths = priorPaths; STATE.gridState = priorGrid;
     return false;
   }

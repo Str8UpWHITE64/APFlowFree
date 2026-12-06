@@ -34,6 +34,8 @@ Players who only connect to someone else's game need just `index.html`.
    your slot name (`Player1`) and the password if the room has one, then click Connect.
 4. **Start.** Level 1 is open from the start. Solve a board to send its check. Items you receive unlock
    further levels and stages. Click "Try it out" on the connect screen to play a few boards offline first.
+5. **Undo.** Press Ctrl+Z (Cmd+Z on a Mac), or tap Undo on a phone, to take back your last stroke. Undo never
+   counts as leaving the stage, so it never sends a DeathLink.
 
 How unlocking, checks and the goal work: [docs/LOGIC.md](docs/LOGIC.md).
 
