@@ -578,7 +578,6 @@ function loadConfig(){ try{ return JSON.parse(lsGet(CFG_KEY)||'{}') }catch{ retu
 
 
 function itemNameFromId(id){ return idToItemName[Number(id)] || `Item#${id}`; }
-function locationNameFromId(id){ return idToLocationName[Number(id)] || `Loc#${id}`; }
 
 /********************************
  * Logging
@@ -2072,7 +2071,6 @@ function logLeftStage(){
 }
 function startStage(levelName, stageIndex, seeds, levelIndex){
   const { seed, pairs, variant } = stageParams(levelName, stageIndex, levelIndex);
-  const cfg = loadConfig(); cfg.lastSeedFor = cfg.lastSeedFor||{}; cfg.lastSeedFor[`${currentSlot}|${levelName}|${stageIndex}`]=seed; saveConfig(cfg);
   logLeftStage();
   openStageName = `${levelName} Stage ${stageIndex + 1}`;
   slog('state', `Opened ${openStageName}${variant ? ' (' + variant + ' board)' : ''}`);
@@ -2171,7 +2169,7 @@ WS.onMessage((msgs)=>{
       WS.send([{cmd:'GetDataPackage'}]); requestSavedProgress();
       document.getElementById('loginGrid').style.display='none'; document.getElementById('menu').style.display='block';
       document.getElementById('menuInfo').textContent = `Slot: ${currentSlot}`;
-      initLevelStatusFromSlotData(slot_data);
+      initLevelStatusFromSlotData();
       // Item state is loaded from AP data storage (the Get is sent in requestSavedProgress above).
       // Reset the recomputed "received" tallies and defer item processing until the Retrieved arrives,
       // so traps fire and the balance is computed against the authoritative server state.
@@ -3463,8 +3461,8 @@ function recomputeCell(){
   const fit = (r, c) => Math.floor(Math.min((availW - 2*BOARD_PAD) / c, (availH - 2*BOARD_PAD) / r));
   VIEW_ROT = isSmall && window.innerHeight > window.innerWidth && fit(cols, rows) > fit(rows, cols);
   const cellByBox = VIEW_ROT ? fit(cols, rows) : fit(rows, cols);
-  // Bigger min so large boards stay readable (they scroll inside canvas-wrap if it ever overflows);
-  // bigger max so small boards fill more of the space.
+  // At least minCell: 30 px on desktop, where a board too big for the window scrolls inside
+  // canvas-wrap; 6 px on phones, which fit the whole board. At most 128 px so small boards fill the space.
   CELL = Math.max(minCell, Math.min(128, cellByBox));
   if (VIEW_ROT) resizeCanvas(cols, rows); else resizeCanvas(rows, cols);
   drawGrid();
@@ -3870,8 +3868,7 @@ canvas.addEventListener('pointerdown', function(e){
   const heldPath = held ? STATE.paths[val].slice() : null;
   clearPathForColor(STATE.active);
 
-  const old = STATE.paths[STATE.active] || [];
-  ACTIVE_BASELINE = new Set(old.map(([y,x])=>`${y},${x}`));
+  ACTIVE_BASELINE = new Set();
   if (heldPath){
     // Carry on from the held end with the whole parked line.
     STATE.current = heldPath; ACTIVE_BASELINE = new Set(heldPath.map(([y,x])=>`${y},${x}`));
@@ -3880,18 +3877,8 @@ canvas.addEventListener('pointerdown', function(e){
     return;
   }
 
-  if (old.length){
-    // If touching somewhere on the existing path, start from that point (inclusive)
-    const idx = old.findIndex(p => p[0]===row && p[1]===col);
-    if (idx !== -1){
-      STATE.current = old.slice(0, idx+1);
-    } else {
-      // Not on existing path (just on endpoint). Start fresh from that endpoint.
-      STATE.current = [[row, col]];
-    }
-  } else {
-    STATE.current = [[row, col]];
-  }
+  // The colour's old line was just cleared, so a new one always starts at the touched cell.
+  STATE.current = [[row, col]];
   drawGrid();
   coopSendStroke(); coopHoldStroke();
 }, { passive: false });
