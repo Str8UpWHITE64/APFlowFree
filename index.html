@@ -144,6 +144,10 @@
     .pdot{ width:10px; height:10px; border-radius:50%; box-shadow:0 0 0 2px var(--level-bg) }
     .pdot.more{ width:auto; height:auto; min-width:10px; padding:0 3px; border-radius:999px; font-size:9px; line-height:12px; font-weight:700; color:#fff; background:#555 }
     .stage-tip .tip-partners{ font-weight:600; margin-bottom:3px }
+    /* Join a partner: one button per live partner on the hub menu, opening the stage they have open. */
+    .coop-join{ display:flex; flex-wrap:wrap; gap:8px; margin:8px 0 }
+    .coop-join .pdot{ display:inline-block; vertical-align:middle; margin-right:6px }
+    .coop-join .join-where{ font-size:12px; opacity:.75 }
     .stage-row{ display:flex; flex-wrap:wrap; gap:8px }
     .stage{ padding:8px 10px; border:1px solid var(--stage-locked-border); background:var(--stage-locked-bg); color:var(--stage-locked-color); border-radius:10px; cursor:default }
     .stage[disabled]{ cursor:not-allowed }
@@ -320,6 +324,7 @@
             <button class="btn" id="btnDisconnect">Disconnect</button>
           </div>
         </div>
+        <div class="coop-join" id="coopJoin" hidden></div>
         <div class="goal-bar" id="goalBar"></div>
         <div class="levels" id="levels"></div>
         <div class="log" id="hubLog"></div>
@@ -1263,7 +1268,8 @@ function stageTipRow(id){
 function stageTipHTML(levelNum, stageIdx0, unlocked, done, collected){
   if (tryoutMode) return '<div class="tip-muted">Tryout mode — no rewards.</div>';
   const here = partnersOnStage(levelNum, stageIdx0);
-  const who = here.length ? `<div class="tip-partners">Here now: ${here.map(p => colorSpan(p.name, p.color)).join(', ')}</div>` : '';
+  const who = here.length ? `<div class="tip-partners">Here now: ${here.map(p => colorSpan(p.name, p.color)).join(', ')}</div>`
+                          + (unlocked ? '<div class="tip-muted">Open it to join them.</div>' : '') : '';
   return who + stageVariantTip(levelNum, stageIdx0, done) + stageRewardTip(levelNum, stageIdx0, unlocked, done, collected);
 }
 // The stage's variant, and the unlock item it still needs if that's what keeps it locked.
@@ -1675,7 +1681,55 @@ function renderPartnerDots(){
     btn.appendChild(box);
     PARTNER_DOTS.set(k, { el: box, sig });
   }
+  renderCoopJoin();
 }
+
+// Join a partner: open the stage they have open, the same way a click on its menu button does. Only from the
+// hub menu: leaving an unsolved stage sends a DeathLink, so Join is never offered inside a stage and
+// joinPartner() refuses there. Back to the menu first, under the usual Back rules.
+function joinTarget(p){
+  if (!p || p.levelNum == null) return { ok: false, why: 'On the menu' };
+  const st = menuStageState(p.levelNum, p.stage);
+  if (st.usable) return { ok: true, why: '' };
+  const need = missingVariantItems(st.name, p.stage);
+  return { ok: false, why: need.length ? `Needs ${need.join(' and ')}` : 'Locked for you' };
+}
+function joinPartner(cid){
+  const hub = document.getElementById('view-hub');
+  const p = coopPartnerList().find(x => x.cid === cid);
+  if (!hub || !hub.classList.contains('show') || !joinTarget(p).ok) return false;
+  slog('state', `Joining ${p.name} on Level ${p.levelNum} Stage ${p.stage + 1}`);
+  startStage(`Level ${p.levelNum}`, p.stage, (slot_data.seeds||{}), p.levelNum);
+  return true;
+}
+function renderCoopJoin(){
+  const box = document.getElementById('coopJoin'); if (!box) return;
+  const rows = coopPartnerList().map(p => ({ p, t: joinTarget(p) }));
+  const sig = rows.map(({ p, t }) => [p.cid, p.color, p.levelNum, p.stage, t.why].join(':')).join('|');
+  if (box._sig === sig) return;
+  box._sig = sig;
+  box.hidden = !rows.length;
+  box.textContent = '';
+  for (const { p, t } of rows){
+    const b = document.createElement('button');
+    b.className = 'btn join-btn';
+    b.dataset.cid = p.cid;
+    b.disabled = !t.ok;
+    b.title = t.ok ? `Open the stage ${p.name} is on` : t.why;
+    const dot = document.createElement('span');
+    dot.className = 'pdot';
+    dot.style.background = p.color;
+    const where = document.createElement('span');
+    where.className = 'join-where';
+    where.textContent = (p.levelNum != null ? ` · Level ${p.levelNum}, Stage ${p.stage + 1}` : '') + (t.ok ? '' : ` · ${t.why}`);
+    b.append(dot, `Join ${p.name}`, where);
+    box.appendChild(b);
+  }
+}
+document.getElementById('coopJoin').addEventListener('click', e => {
+  const b = e.target && e.target.closest ? e.target.closest('button.join-btn') : null;
+  if (b && !b.disabled) joinPartner(b.dataset.cid);
+});
 setInterval(()=>{ if (coopEnabled()) coopAnnounce(); renderCoopPresence(); }, 5000);
 window.addEventListener('pagehide', ()=>{ try { coopBounce({ t: 'bye' }); } catch {} });
 
@@ -2052,6 +2106,7 @@ function renderMenu(){
       btn.disabled = !st.usable;
     }
   }
+  renderCoopJoin(); // an unlock can open a partner's stage to us
 }
 
 function getPairsForLevel(levelIndex, cfg){
