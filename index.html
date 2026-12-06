@@ -138,6 +138,12 @@
     /* Co-op presence: other clients connected to this slot. */
     .coop-presence{ color:var(--accent); font-weight:600 }
     #coopPresence{ margin-top:4px }
+    /* Co-op partners on the hub menu: a dot per partner on the stage they have open (up to 3, then a count). */
+    #levels .stage{ position:relative }
+    .pdots{ position:absolute; top:-5px; right:-5px; display:flex; gap:2px; pointer-events:none }
+    .pdot{ width:10px; height:10px; border-radius:50%; box-shadow:0 0 0 2px var(--level-bg) }
+    .pdot.more{ width:auto; height:auto; min-width:10px; padding:0 3px; border-radius:999px; font-size:9px; line-height:12px; font-weight:700; color:#fff; background:#555 }
+    .stage-tip .tip-partners{ font-weight:600; margin-bottom:3px }
     .stage-row{ display:flex; flex-wrap:wrap; gap:8px }
     .stage{ padding:8px 10px; border:1px solid var(--stage-locked-border); background:var(--stage-locked-bg); color:var(--stage-locked-color); border-radius:10px; cursor:default }
     .stage[disabled]{ cursor:not-allowed }
@@ -1256,7 +1262,9 @@ function stageTipRow(id){
 
 function stageTipHTML(levelNum, stageIdx0, unlocked, done, collected){
   if (tryoutMode) return '<div class="tip-muted">Tryout mode — no rewards.</div>';
-  return stageVariantTip(levelNum, stageIdx0, done) + stageRewardTip(levelNum, stageIdx0, unlocked, done, collected);
+  const here = partnersOnStage(levelNum, stageIdx0);
+  const who = here.length ? `<div class="tip-partners">Here now: ${here.map(p => colorSpan(p.name, p.color)).join(', ')}</div>` : '';
+  return who + stageVariantTip(levelNum, stageIdx0, done) + stageRewardTip(levelNum, stageIdx0, unlocked, done, collected);
 }
 // The stage's variant, and the unlock item it still needs if that's what keeps it locked.
 function stageVariantTip(levelNum, stageIdx0, done){
@@ -1585,6 +1593,87 @@ function renderCoopPresence(){
     for (const p of elsewhere.slice(0, 3)) parts.push(p.level != null ? `partner on ${p.level}, Stage ${p.stage + 1}` : 'partner in the menu');
     card.hidden = tryoutMode || !parts.length;
     card.textContent = '👥 ' + parts.join(' · ');
+  }
+  renderPartnerDots();
+}
+
+// Each partner's look comes from its client id, so every page shows the same partner the same way: the id's
+// hash picks a colour, and on a clash the lower id keeps it and the other takes the next free one.
+const PARTNER_LOOKS = [['Red', '#e53935'], ['Blue', '#1e88e5'], ['Green', '#43a047'], ['Orange', '#fb8c00'],
+                       ['Purple', '#8e24aa'], ['Teal', '#00897b'], ['Pink', '#d81b60'], ['Brown', '#8d6e63']];
+function livePartners(){
+  const now = Date.now();
+  return [...COOP_PARTNERS].filter(([, p]) => now - p.at <= COOP_PARTNER_TTL);
+}
+function partnerLook(cid){
+  const taken = new Set();
+  for (const id of [COOP_CID, ...livePartners().map(e => e[0])].sort()){
+    let h = 0;
+    for (const ch of String(id)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    let i = h % PARTNER_LOOKS.length;
+    for (let n = 0; n < PARTNER_LOOKS.length && taken.has(i); n++) i = (i + 1) % PARTNER_LOOKS.length;
+    taken.add(i);
+    if (id === cid) return { name: `${PARTNER_LOOKS[i][0]} partner`, color: PARTNER_LOOKS[i][1] };
+  }
+  return { name: 'Partner', color: '#888' };
+}
+// Live partners with the stage each has open (levelNum/stage null while on the menu), sorted by client id.
+function coopPartnerList(){
+  if (!isConnected || tryoutMode) return [];
+  return livePartners().sort((a, b) => a[0] < b[0] ? -1 : 1)
+    .map(([cid, p]) => {
+      const on = p.key && p.level != null && p.stage != null;
+      const n = on ? Number(String(p.level).replace(/\D+/g, '')) : NaN;
+      return { cid, ...partnerLook(cid), level: on ? p.level : null, levelNum: n > 0 ? n : null, stage: on && n > 0 ? p.stage : null };
+    });
+}
+function partnersOnStage(levelNum, stageIdx0){
+  return coopPartnerList().filter(p => p.levelNum === levelNum && p.stage === stageIdx0);
+}
+// The hub menu's partner dots: patched per stage, so a heartbeat that changes nothing touches no DOM.
+let PARTNER_DOTS = new Map(); // "L|s" -> { el, sig }
+function renderPartnerDots(){
+  const want = new Map();
+  for (const p of coopPartnerList()){
+    if (p.levelNum == null) continue;
+    const k = `${p.levelNum}|${p.stage}`;
+    if (!want.has(k)) want.set(k, []);
+    want.get(k).push(p);
+  }
+  for (const [k, d] of PARTNER_DOTS){
+    if (!want.has(k) || !d.el.isConnected){ d.el.remove(); PARTNER_DOTS.delete(k); }
+  }
+  for (const [k, ps] of want){
+    const [L, s] = k.split('|').map(Number);
+    const btn = MENU.levels[L - 1] && MENU.levels[L - 1].btns[s];
+    if (!btn) continue;
+    const sig = ps.map(p => p.cid + p.color).join(',');
+    const cur = PARTNER_DOTS.get(k);
+    if (cur && cur.sig === sig) continue;
+    if (cur) cur.el.remove();
+    const box = document.createElement('span');
+    box.className = 'pdots';
+    const shown = ps.length > 3 ? ps.slice(0, 2) : ps;
+    for (const p of shown){
+      const dot = document.createElement('span');
+      dot.className = 'pdot';
+      dot.style.background = p.color;
+      dot.dataset.cid = p.cid;
+      dot.setAttribute('role', 'img');
+      dot.setAttribute('aria-label', `${p.name} is here`);
+      dot.dataset.name = p.name;
+      box.appendChild(dot);
+    }
+    if (ps.length > shown.length){
+      const more = document.createElement('span');
+      more.className = 'pdot more';
+      more.textContent = `+${ps.length - shown.length}`;
+      more.setAttribute('role', 'img');
+      more.setAttribute('aria-label', `${ps.slice(shown.length).map(p => p.name).join(', ')} also here`);
+      box.appendChild(more);
+    }
+    btn.appendChild(box);
+    PARTNER_DOTS.set(k, { el: box, sig });
   }
 }
 setInterval(()=>{ if (coopEnabled()) coopAnnounce(); renderCoopPresence(); }, 5000);
@@ -1930,6 +2019,7 @@ function renderMenu(){
   if (MENU.sig !== sig || MENU.levels.length !== nLevels || !levelsEl.firstChild){
     buildMenu(levelsEl, nLevels, stagesPer);
     MENU.sig = sig;
+    renderPartnerDots();
   }
 
   // Goal progress drives both the summary bar and the per-level counters (same source as the check).
