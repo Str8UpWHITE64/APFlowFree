@@ -146,6 +146,8 @@
     .stage.done{ border-color:var(--stage-done-border); background:var(--stage-done-bg); color:var(--stage-done-color); cursor:pointer }
     /* Auto-completed because the item there was already collected — green + dashed to distinguish from a real solve. */
     .stage.collected{ border:1px dashed var(--stage-collected-border); background:var(--stage-collected-bg); color:var(--stage-collected-color); cursor:pointer }
+    /* Long-press shows the tooltip on touch screens, so keep the browser's own callout and selection off. */
+    .stage{ -webkit-touch-callout:none; -webkit-user-select:none; user-select:none }
     /* Floating tooltip shown when hovering/focusing a stage button — previews the reward's item classification. */
     .stage-tip{ position:fixed; z-index:9999; display:none; pointer-events:none; max-width:min(300px,92vw);
       padding:8px 10px; border-radius:10px; background:var(--card-bg); border:1px solid var(--panel-border);
@@ -1879,6 +1881,41 @@ function menuStageBtn(e){
   levelsEl.addEventListener('focusin', show);
   levelsEl.addEventListener('mouseout', hide);
   levelsEl.addEventListener('focusout', hide);
+  // Touch long-press preview: a phone can't hover, so holding a stage button for LONG_PRESS_MS shows the
+  // same tooltip and scouts the same way, still without opening the stage (DeathLink-safe). The click that
+  // ends the hold is swallowed; moving the finger (a scroll) cancels it; a tap elsewhere or a scroll closes it.
+  const LONG_PRESS_MS = 500, LONG_PRESS_SLOP = 10;
+  let lp = null, lpShown = false, lpSwallowClick = false;
+  const lpCancel = () => { if (lp){ clearTimeout(lp.timer); lp = null; } };
+  const lpClose = () => { lpCancel(); if (lpShown){ lpShown = false; hideStageTip(); } };
+  const lpStart = e => {
+    if (e.pointerType === 'mouse' || !e.isPrimary) return;
+    const btn = menuStageBtn(e); if (!btn) return;
+    lpCancel();
+    lp = { x: e.clientX, y: e.clientY, timer: setTimeout(() => {
+      lp = null; lpShown = true; lpSwallowClick = true;
+      const L = Number(btn.dataset.level), s = Number(btn.dataset.stage);
+      const st = menuStageState(L, s);
+      showStageTipFor(btn, L, s, st.usable, st.done, st.collected);
+    }, LONG_PRESS_MS) };
+  };
+  document.addEventListener('pointerdown', e => {   // capture: runs before a new long-press starts
+    lpSwallowClick = false;
+    if (lpShown && e.pointerType !== 'mouse') lpClose();
+  }, true);
+  levelsEl.addEventListener('pointerdown', lpStart);
+  levelsEl.addEventListener('pointermove', e => {
+    if (lp && Math.hypot(e.clientX - lp.x, e.clientY - lp.y) > LONG_PRESS_SLOP) lpCancel();
+  });
+  levelsEl.addEventListener('pointerup', lpCancel);
+  levelsEl.addEventListener('pointercancel', lpCancel);
+  levelsEl.addEventListener('click', e => {
+    if (!lpSwallowClick) return;
+    lpSwallowClick = false; e.preventDefault(); e.stopImmediatePropagation();
+  }, true);
+  levelsEl.addEventListener('contextmenu', e => { if (menuStageBtn(e)) e.preventDefault(); });
+  // The page scrolling closes it. Not capture: a log panel scrolling to its newest line must not.
+  window.addEventListener('scroll', () => { if (lp || lpShown) lpClose(); }, { passive: true });
 })();
 
 function renderMenu(){
