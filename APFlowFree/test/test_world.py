@@ -897,3 +897,14 @@ class TestUniversalTrackerBlocks(unittest.TestCase):
         sd = real.fill_slot_data()
         self.assertNotIn("stage_unlock_block_size", sd)
         self.assertEqual(self.rebuild(sd, seed=6).block_size, 1)
+
+
+class TestStageSanityText(unittest.TestCase):
+    def test_item_names_in_option_text_exist(self):
+        # The option text goes into the YAML template, so every item name it quotes must be a real one.
+        from ..Options import StageSanity
+        world = AutoWorldRegister.world_types["APFlowFree"]
+        quoted = re.findall(r"'(Level N [^']+)'", StageSanity.__doc__)
+        self.assertEqual(len(quoted), 4, quoted)
+        for name in quoted:
+            self.assertIn(name.replace("Level N", "Level 2").replace("Stage S", "Stage 1"), world.item_name_to_id)

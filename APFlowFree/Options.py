@@ -18,9 +18,9 @@ class StagesPerLevel(Range):
 
 class StageSanity(Choice):
     """Customize the number of items your stages and levels are locked behind.\n
-    1. All stages are in the single level item.
-    2. Stages are broken in half per level. ie: Level 1 Stages 1 will have stages 1-5, Level 1 Stages 2 will have stages 6-10, etc.
-    3. Stages are broken into individual items.  Warning, this can be a lot of items. If you have 20 Levels and 20 Stages, that's 400 items added to the pool."""
+    1. All stages are in the single level item, 'Level N Stages'.
+    2. Stages are broken in half per level. With 10 stages, 'Level N Stages First Half' opens stages 1-5 and 'Level N Stages Second Half' opens stages 6-10.
+    3. Stages are broken into individual items, 'Level N Stage S'. Warning, this can be a lot of items: 20 levels of 20 stages with one starting level is 380 items. Stage Unlock Block Size groups them into fewer items."""
     option_1 = 1
     option_2 = 2
     option_3 = 3

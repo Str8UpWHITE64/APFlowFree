@@ -45,7 +45,8 @@ added to its address first. Also say your Archipelago version and your options (
 
 ## Known issues
 
-- The largest worlds (50 levels of 100 stages) take one to two minutes to generate.
+- The largest worlds (50 levels of 100 stages) take one to two minutes to generate with stage sanity 3 and one
+  item per stage. A `stage_unlock_block_size` of 5 brings that down to seconds.
 - Strict mode is a deliberate rule, not a bug: it refuses to mark a puzzle complete if any pipe runs parallel
   to itself, so you solve it the way it was built.
 

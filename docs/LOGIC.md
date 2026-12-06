@@ -64,7 +64,8 @@ The goal is the event `Complete All Levels`.
 
 - Goal 1 needs every level and stage.
 - Goal 2 needs `goal_percentage` percent of the stages in every level.
-- Goal 3 needs `goal_percentage` percent of the levels, counted from level 1 upward.
+- Goal 3 needs `goal_percentage` percent of the levels fully complete. Any levels count in the client; the
+  generator checks it with the first levels, from level 1 upward.
 
 The client decides when the goal is met from your progress, whatever `stage_sanity` is. For `stage_sanity` 1 and 2
 the generator requires every check to be reachable, which is stricter than the client's goal, so a seed is never

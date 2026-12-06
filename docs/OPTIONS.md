@@ -17,7 +17,7 @@ take the number shown.
 
 1. One unlock item per level holds all of its stages.
 2. Each level is split in two: the first half of the stages and the second half, each with its own item.
-3. Every stage has its own item. Large worlds add a lot of items (20 levels of 20 stages is 400).
+3. Every stage has its own item. Large worlds add a lot of items (20 levels of 20 stages with one starting level is 380).
 
 `stage_unlock_block_size` groups the stage sanity 3 items. With 5, one item opens five stages: a level of 12
 stages has `Level N Stages 1-5`, `Level N Stages 6-10` and `Level N Stages 11-12`. The last block holds whatever
