@@ -58,9 +58,9 @@ If `min_pairs` is larger than `max_pairs`, the two are swapped.
 | `puzzle_variants` | any of Holes, Walls, Rectangular, Hexes, Warps, Bridges | none | Board types to mix in. Each level gets one, dealt evenly. Empty means classic boards only. |
 | `combine_variants` | on/off | off | Lets a variant level also get a second, compatible variant. Hexes only combine with Holes, and Bridges only with Rectangular. |
 | `classic_first_level` | on/off | on | Keeps level 1 classic. |
-| `variant_unlock_items` | on/off | on | Adds an unlock item per variant in use. A variant level's stages also need that item. |
 
-Levels with fewer than 5 color pairs always stay classic. More in [LOGIC.md](LOGIC.md).
+Levels with fewer than 5 color pairs always stay classic. A variant level opens with its level and stage unlock
+items alone. The old `variant_unlock_items` option is still accepted but does nothing. More in [LOGIC.md](LOGIC.md).
 
 ## Helpers and traps
 

@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from Options import Choice, Range, Toggle, DefaultOnToggle, OptionSet, DeathLink, PerGameCommonOptions
+from Options import Choice, Range, Toggle, DefaultOnToggle, OptionSet, DeathLink, PerGameCommonOptions, Visibility
 
 
 class Levels(Range):
@@ -153,9 +153,10 @@ class ClassicFirstLevel(DefaultOnToggle):
     display_name = "Classic First Level"
 
 class VariantUnlockItems(DefaultOnToggle):
-    """Add an item per variant in use (e.g. "Hex Boards"). A variant level's stages also need that item.
-    Items for variants on starting levels are given at the start."""
+    """No longer used: variant levels open with their level and stage unlock items alone. Kept, hidden, so
+    option files that still set it load without a warning."""
     display_name = "Variant Unlock Items"
+    visibility = Visibility.none
 
 
 @dataclass

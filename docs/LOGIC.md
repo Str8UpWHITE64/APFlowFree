@@ -31,25 +31,12 @@ With `puzzle_variants` set, each eligible level is given one variant (two with `
 shuffled deck so each turns up about equally often. Level 1 stays classic with `classic_first_level`, and
 levels with fewer than 5 color pairs stay classic.
 
-With `variant_unlock_items` on, each variant has an item, and a variant level's checks also need it:
+Variants only change how a level's boards look and play. A variant level opens with its level and stage unlock
+items like any other level; there are no variant unlock items and no bonus checks.
 
-| Variant | Item |
-| --- | --- |
-| Hexes | `Hex Boards` |
-| Holes | `Hole Boards` |
-| Rectangular | `Rectangular Boards` |
-| Walls | `Wall Boards` |
-| Warps | `Warp Boards` |
-| Bridges | `Bridge Boards` |
-
-Items for variants on starting levels are given at the start. All six are in the item group `Variant Boards`.
-
-## Bonus checks
-
-Every variant level gets a `Level N Bonus` check, sent on the first stage solved in that level. A level with two
-variants also gets `Level N Bonus 2`. They give the variant items somewhere to go. They need the level to be
-open and its variant items, and they are not part of the goal. They are only added when `variant_unlock_items`
-is on.
+Seeds made before this change had a `... Boards` unlock item per variant (`variant_unlock_items`) and a
+`Level N Bonus` check per variant level. The client still handles those seeds. The option is still accepted, hidden,
+so older option files load, but it does nothing.
 
 ## Other items
 
@@ -73,6 +60,6 @@ unbeatable.
 
 ## IDs
 
-Ids for levels and stages up to 20 are fixed so existing seeds keep working. Larger levels and stages, bonus
-checks and variant items use their own id ranges. The block items `Level N Stages A-B` are
+Ids for levels and stages up to 20 are fixed so existing seeds keep working. Larger levels and stages use their
+own id ranges. The ids of the old variant items (16001-16006) and bonus checks (3_000_001 and up) stay unused. The block items `Level N Stages A-B` are
 `4_000_000 + N * 100_000 + A * 1000 + B`.

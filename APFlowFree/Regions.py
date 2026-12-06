@@ -2,7 +2,7 @@ from BaseClasses import Region
 from .Locations import (
     MAIN_LEVEL_COMPLETION_DICT,
     SECONDARY_LEVEL_COMPLETION_DICT,
-    APFlowFreeLocation, INDIVIDUAL_STAGE_COMPLETION_DICT, BONUS_LOCATION_DICT
+    APFlowFreeLocation, INDIVIDUAL_STAGE_COMPLETION_DICT
 )
 
 
@@ -39,15 +39,6 @@ def create_apflowfree_regions(multiworld, player):
 
     for name, loc_id in loc_ids.items():
         levels_region.locations.append(APFlowFreeLocation(player, name, loc_id, parent=levels_region))
-
-    # One bonus check per variant level (only with variant unlock items, which are what it makes room
-    # for). Kept out of progression_locations: the goal never needs them.
-    bonus = []
-    for L, n in sorted(multiworld.worlds[player].bonus_levels.items()):
-        bonus += [f"Level {L} Bonus"] + [f"Level {L} Bonus {i}" for i in range(2, n + 1)]
-    for name in bonus:
-        levels_region.locations.append(APFlowFreeLocation(player, name, BONUS_LOCATION_DICT[name], parent=levels_region))
-    multiworld.worlds[player].bonus_locations = bonus
 
     # The victory event (no address): its access rule and locked "Victory" item are set in Rules.py.
     levels_region.locations.append(APFlowFreeLocation(player, "Complete All Levels", None, parent=levels_region))

@@ -1,6 +1,6 @@
 from BaseClasses import MultiWorld, ItemClassification
 from worlds.generic.Rules import add_item_rule
-from .Items import APFlowFreeItem, block_item_name
+from .Items import APFlowFreeItem
 import re
 
 
@@ -61,32 +61,8 @@ def apply_rules(multiworld: MultiWorld, player: int):
             for S in range(1, num_stages + 1):
                 need[f"Level {L} Stage {S} Complete"] = [world.stage_item_name(L, S)]
 
-    # Variant levels: every location of the level also needs that variant's unlock item(s). On Stage
-    # Sanity 1/2 that includes the level-completion checks, since those need the level's stages done.
-    for loc_name in world.progression_locations:
-        m = re.search(r"Level (\d+)", loc_name)
-        names = world.level_variant_items.get(int(m.group(1))) if m else None
-        if names:
-            need.setdefault(loc_name, []).extend(names)
-
     for loc_name, items in need.items():
         multiworld.get_location(loc_name, player).access_rule = _has_all_rule(tuple(items), player)
-
-    # Bonus checks: one per variant level (two with a combined variant), sent on the first solved stage
-    # of the level, so they need the level open and its variant items. Not part of the goal.
-    for loc_name in world.bonus_locations:
-        L = int(re.search(r"Level (\d+)", loc_name).group(1))
-        if L <= starting_levels:
-            opening = ()
-        elif stage_sanity == 1:
-            opening = (f"Level {L} Stages",)
-        elif stage_sanity == 2:
-            opening = (f"Level {L} Stages First Half",)
-        else:
-            opening = tuple(block_item_name(L, a, b) for a, b in world.stage_blocks)
-        variant_need = tuple(world.level_variant_items[L])
-        multiworld.get_location(loc_name, player).access_rule = (
-            lambda state, n=opening, v=variant_need: state.has_all(v, player) and (not n or state.has_any(n, player)))
 
     # ---------------------------------------------------------------
     # 2) Victory condition — "Complete All Levels" event location
@@ -124,9 +100,8 @@ def apply_rules(multiworld: MultiWorld, player: int):
         required = list(all_locs)
 
     # Every location sits in an always-reachable region, and its access rule is just "has these items"
-    # (its level/stage unlock plus the level's variant unlock items). So "can reach every required
-    # location" is the same as "has every one of those items", which is far cheaper to evaluate than
-    # re-checking thousands of locations on every sweep.
+    # (its level or stage unlock). So "can reach every required location" is the same as "has every one of
+    # those items", which is far cheaper to evaluate than re-checking thousands of locations on every sweep.
     req_items = set()
     for loc_name in required:
         m = re.match(r"Level (\d+) Stage (\d+) Complete$", loc_name)
@@ -144,7 +119,6 @@ def apply_rules(multiworld: MultiWorld, player: int):
                     req_items.add(f"Level {lvl} Stages First Half")
                     if m.group(2):
                         req_items.add(f"Level {lvl} Stages Second Half")
-        req_items.update(world.level_variant_items.get(lvl) or ())
     req_items = tuple(sorted(req_items))
     complete_all_loc.access_rule = lambda state: state.has_all(req_items, player)
 
@@ -167,15 +141,6 @@ def apply_rules(multiworld: MultiWorld, player: int):
             loc,
             lambda it, iname=item_name: not (it.player == player and it.name == iname)
         )
-
-    for loc_name in world.bonus_locations:
-        L = int(re.search(r"Level (\d+)", loc_name).group(1))
-        if L > starting_levels:
-            if stage_sanity == 3:
-                for a, b in world.stage_blocks:
-                    _forbid_item_at_location(block_item_name(L, a, b), loc_name)
-            else:
-                _forbid_item_at_location(f"Level {L} Stages" if stage_sanity == 1 else f"Level {L} Stages First Half", loc_name)
 
     if stage_sanity == 1:
         for L in range(starting_levels + 1, num_levels + 1):

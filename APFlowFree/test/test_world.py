@@ -9,7 +9,7 @@ from worlds.AutoWorld import AutoWorldRegister, call_all
 
 from .. import BOARD_SEEDS
 from ..stage_seeds import pairs_for_level, pick_stage_seeds
-from ..variants import MIN_VARIANT_PAIRS, assign_level_variants, compatible, plan_variant_pool
+from ..variants import MIN_VARIANT_PAIRS, assign_level_variants, compatible
 
 
 def placed_names(mw, player):
@@ -154,17 +154,16 @@ class TestIdsStable(FlowTestBase):
         self.assertEqual(locs["Complete Level 1"], 110001)
         self.assertEqual(locs["Complete Level 20 Check 2"], 111020)
         self.assertEqual(locs["Level 20 Stage 20 Complete"], 100399)
-        self.assertEqual(locs["Level 1 Bonus"], 3_000_001)
-        self.assertEqual(locs["Level 50 Bonus"], 3_000_050)
-        self.assertTrue(all(v < 3_000_000 for k, v in locs.items() if " Bonus" not in k))
+        self.assertTrue(all(v < 3_000_000 for v in locs.values()))
 
-    def test_variant_item_band(self):
+    def test_old_variant_ids_stay_unused(self):
+        # The variant unlock items (16001-16006) and the variant bonus checks (3_000_000+) are gone. Their ids
+        # stay unused, so nothing new reads as one of them in a seed made before.
         ids = self.world.item_name_to_id
-        band = {ids[n] for n in ("Hex Boards", "Hole Boards", "Rectangular Boards", "Wall Boards",
-                                 "Warp Boards", "Bridge Boards")}
-        self.assertEqual(band, set(range(16001, 16007)))
-        others = {v for k, v in ids.items() if not k.endswith(" Boards")}
-        self.assertFalse(band & others)
+        self.assertFalse(set(range(16001, 16007)) & set(ids.values()))
+        self.assertFalse([k for k in ids if k.endswith(" Boards")])
+        self.assertFalse([k for k in self.world.location_name_to_id if " Bonus" in k])
+        self.assertNotIn("Variant Boards", self.world.item_name_groups)
         # Everything outside the stage bands (1_000_000+, 2_000_000+ and the 4_200_000+ blocks) stays below them.
         stage_item = re.compile(r"Level \d+ (Stage \d+|Stages \d+-\d+)$")
         self.assertTrue(all(i < 1_000_000 for k, i in ids.items() if not stage_item.match(k)))
@@ -214,10 +213,10 @@ class TestRaisedCaps(FlowTestBase):
         self.assertEqual(len(set(items.values())), len(items))
         self.assertEqual(len(set(locs.values())), len(locs))
         # 49 levels (2-50) x 100 stage items, 50 level items ("Level 1 Stages" is shared with the
-        # stage-sanity table), 100 half items, 1 filler, 4 traps, 2 helpers, 6 variants, and 380 unlock
-        # blocks per level for Stage Unlock Block Size (see TestBlockIds)
-        self.assertEqual(len(items), 49 * 100 + 50 + 100 + 1 + 4 + 2 + 6 + 49 * 380)
-        self.assertEqual(len(locs), 50 * 100 + 50 + 50 + 100)   # + two bonus checks per level
+        # stage-sanity table), 100 half items, 1 filler, 4 traps, 2 helpers, and 380 unlock blocks per
+        # level for Stage Unlock Block Size (see TestBlockIds)
+        self.assertEqual(len(items), 49 * 100 + 50 + 100 + 1 + 4 + 2 + 49 * 380)
+        self.assertEqual(len(locs), 50 * 100 + 50 + 50)
 
     def test_lookup_tables_are_complete(self):
         self.assertIn("Level 50 Stage 100", self.world.item_name_to_id)
@@ -303,200 +302,70 @@ class TestVariantPlacement(unittest.TestCase):
                     self.assertTrue(compatible(*parts), s)
 
 
-class TestVariantItemRules(FlowTestBase):
-    # Two classic starting levels leave room for one variant item in the pool.
+class TestVariantLevelsOpenWithStageItems(FlowTestBase):
+    """Variants are only board styles: a variant level opens with its level or stage unlock items alone."""
     options = {"stage_sanity": 1, "levels": 6, "stages_per_level": 3, "min_pairs": 3, "max_pairs": 8,
                "puzzle_variants": ["Hexes"], "starting_levels": 2}
 
-    def test_level_needs_its_variant_item(self):
-        loc = "Complete Level 3"
-        self.assertFalse(self.reaches(loc, "Level 3 Stages"), "variant level reachable without its item")
-        self.assertTrue(self.reaches(loc, "Level 3 Stages", "Hex Boards"))
+    def test_level_needs_only_its_stages(self):
+        self.assertEqual(self.world.level_variants[3], "hex")
+        self.assertFalse(self.reaches("Complete Level 3"))
+        self.assertTrue(self.reaches("Complete Level 3", "Level 3 Stages"))
 
-    def test_item_in_pool(self):
-        self.assertIn("Hex Boards", placed_names(self.multiworld, self.player))
+    def test_no_variant_items_or_bonus_checks(self):
+        names = placed_names(self.multiworld, self.player)
+        names |= {i.name for i in self.multiworld.precollected_items[self.player]}
+        self.assertFalse([n for n in names if n.endswith(" Boards")])
+        self.assertFalse([l for l in self.multiworld.get_locations(self.player) if " Bonus" in l.name])
 
     def test_slot_data(self):
         sd = self.world.fill_slot_data()
         self.assertEqual(sd["variant_table"], ["", "hex"])
         self.assertEqual(sd["variants"]["Level 2"], [0, 0, 0])
         self.assertEqual(sd["variants"]["Level 3"], [1, 1, 1])
-        self.assertTrue(sd["variant_items"])
+        self.assertNotIn("variant_items", sd)
+        self.assertNotIn("bonus_levels", sd)
 
 
-class TestVariantItemOnStartingLevel(FlowTestBase):
-    options = {"stage_sanity": 1, "levels": 5, "stages_per_level": 3, "min_pairs": 5, "max_pairs": 8,
-               "puzzle_variants": ["Hexes"], "classic_first_level": False, "starting_levels": 1}
-
-    def test_given_at_start(self):
-        start = [i.name for i in self.multiworld.precollected_items[self.player]]
-        self.assertIn("Hex Boards", start)
-        self.assertNotIn("Hex Boards", [i.name for i in self.multiworld.itempool if i.player == self.player])
-
-
-class TestVariantItemsSanity2(FlowTestBase):
+class TestVariantLevelsSanity2(FlowTestBase):
     options = {"stage_sanity": 2, "levels": 5, "stages_per_level": 4, "min_pairs": 6, "max_pairs": 9,
                "puzzle_variants": ["Bridges"], "starting_levels": 1}
 
-    def test_room_for_one_item(self):
-        # Level 1 is classic and gives two checks: room for one item, and Bridges takes it.
-        self.assertIn("Bridge Boards", placed_names(self.multiworld, self.player))
-
-    def test_level_checks_need_item(self):
-        halves = ["Level 3 Stages First Half", "Level 3 Stages Second Half"]
-        for loc in ("Complete Level 3", "Complete Level 3 Check 2"):
-            self.assertFalse(self.reaches(loc, halves), loc)
-            self.assertTrue(self.reaches(loc, halves, "Bridge Boards"), loc)
+    def test_level_checks_need_only_halves(self):
+        self.assertEqual(self.world.level_variants[3], "bridges")
+        self.assertTrue(self.reaches("Complete Level 3", "Level 3 Stages First Half"))
+        self.assertFalse(self.reaches("Complete Level 3 Check 2", "Level 3 Stages First Half"))
+        self.assertTrue(self.reaches("Complete Level 3 Check 2", "Level 3 Stages First Half", "Level 3 Stages Second Half"))
 
 
-class TestVariantItemsSanity3(FlowTestBase):
+class TestVariantLevelsSanity3(FlowTestBase):
     options = {"stage_sanity": 3, "levels": 4, "stages_per_level": 3, "min_pairs": 6, "max_pairs": 9,
                "puzzle_variants": ["Warps"], "starting_levels": 1}
 
-    def test_stage_needs_item(self):
-        loc = "Level 2 Stage 2 Complete"
-        self.assertFalse(self.reaches(loc, "Level 2 Stage 2"))
-        self.assertTrue(self.reaches(loc, "Level 2 Stage 2", "Warp Boards"))
+    def test_stage_needs_only_its_item(self):
+        self.assertEqual(self.world.level_variants[2], "warps")
+        self.assertFalse(self.reaches("Level 2 Stage 2 Complete"))
+        self.assertTrue(self.reaches("Level 2 Stage 2 Complete", "Level 2 Stage 2"))
 
 
-class TestVariantsWithoutItems(FlowTestBase):
-    options = {"levels": 6, "stages_per_level": 3, "min_pairs": 5, "max_pairs": 9,
-               "puzzle_variants": ALL_VARIANTS, "variant_unlock_items": False}
+class TestOldVariantUnlockItemsOption(unittest.TestCase):
+    """Variant Unlock Items is gone but still accepted, hidden, so option files that set it keep working. Either
+    value gives the same world."""
 
-    def test_no_variant_items(self):
-        pool = [i.name for i in self.multiworld.itempool if i.player == self.player]
-        self.assertFalse([n for n in pool if n.endswith(" Boards")])
-        self.assertFalse(self.world.fill_slot_data()["variant_items"])
-
-
-class TestBonusChecks(FlowTestBase):
-    # Defaults otherwise: Stage Sanity 1, one starting level. Level 1 stays classic.
-    options = {"levels": 8, "stages_per_level": 3, "min_pairs": 5, "max_pairs": 8,
-               "puzzle_variants": ALL_VARIANTS}
-
-    def test_one_bonus_per_variant_level(self):
-        variant_levels = {L for L, v in self.world.level_variants.items() if v}
-        self.assertTrue(variant_levels)
-        names = {l.name for l in self.multiworld.get_locations(self.player) if " Bonus" in l.name}
-        self.assertEqual({n for n in names if not n[-1].isdigit()}, {f"Level {L} Bonus" for L in variant_levels})
-
-    def test_every_variant_item_in_pool_with_defaults(self):
-        pool = placed_names(self.multiworld, self.player)
-        start = {i.name for i in self.multiworld.precollected_items[self.player]}
-        needed = {n for names in self.world.level_variant_items.values() for n in names}
-        self.assertTrue(needed)
-        self.assertEqual(needed - pool - start, set())
-        # Stage Sanity 1 with one starting level has a single early check: at least one gate has to be
-        # open from the start, and only that one.
-        self.assertLessEqual(len(start), 1)
-
-    def test_bonus_needs_level_open_and_variant_items(self):
-        L = min(L for L, v in self.world.level_variants.items() if v)
-        need = [n for n in self.world.level_variant_items[L] if n not in self.world.variant_precollected]
-        self.assertFalse(self.reaches(f"Level {L} Bonus"))
-        self.assertFalse(self.reaches(f"Level {L} Bonus", f"Level {L} Stages") and need, "variant item missing")
-        self.assertTrue(self.reaches(f"Level {L} Bonus", f"Level {L} Stages", need))
-
-    def test_variant_items_sit_in_bonus_checks_of_other_levels(self):
-        locks = self.world.variant_locks
-        for item, loc in locks.items():
-            L = int(re.search(r"Level (\d+)", loc).group(1))
-            self.assertNotIn(item, self.world.level_variant_items[L], (item, loc))
-            self.assertEqual(self.multiworld.get_location(loc, self.player).item.name, item)
-
-    def test_not_in_goal(self):
-        goal_rule_items = self.multiworld.get_location("Complete All Levels", self.player).access_rule
-        self.assertIsNotNone(goal_rule_items)
-        self.assertNotIn("Level 3 Bonus", self.world.progression_locations)
-
-    def test_slot_data_marks_bonus_levels(self):
-        sd = self.world.fill_slot_data()
-        self.assertEqual(sd["bonus_levels"], {str(L): n for L, n in sorted(self.world.bonus_levels.items())})
-
-
-class TestBonusSanity3(FlowTestBase):
-    options = {"stage_sanity": 3, "levels": 6, "stages_per_level": 4, "min_pairs": 5, "max_pairs": 8,
-               "puzzle_variants": ["Warps", "Hexes"]}
-
-    def test_any_stage_opens_bonus(self):
-        L = min(L for L, v in self.world.level_variants.items() if v)
-        need = [n for n in self.world.level_variant_items[L] if n not in self.world.variant_precollected]
-        self.assertFalse(self.reaches(f"Level {L} Bonus", need), "no stage item yet")
-        self.assertFalse(self.reaches(f"Level {L} Bonus", f"Level {L} Stage 3") and need, "variant item missing")
-        self.assertTrue(self.reaches(f"Level {L} Bonus", f"Level {L} Stage 3", need))
-
-
-class TestBonusSanity2(FlowTestBase):
-    options = {"stage_sanity": 2, "levels": 6, "stages_per_level": 4, "min_pairs": 5, "max_pairs": 8,
-               "puzzle_variants": ["Bridges", "Walls"]}
-
-    def test_first_half_opens_bonus(self):
-        L = min(L for L, v in self.world.level_variants.items() if v)
-        need = [n for n in self.world.level_variant_items[L] if n not in self.world.variant_precollected]
-        self.assertFalse(self.reaches(f"Level {L} Bonus", need), "level not open yet")
-        self.assertTrue(self.reaches(f"Level {L} Bonus", f"Level {L} Stages First Half", need))
-
-
-class TestNoBonusWithoutVariants(FlowTestBase):
-    options = {"levels": 8, "stages_per_level": 3}
-
-    def test_no_bonus_locations(self):
-        self.assertFalse([l for l in self.multiworld.get_locations(self.player) if " Bonus" in l.name])
-        self.assertNotIn("bonus_levels", self.world.fill_slot_data())
-
-
-class TestNoBonusWithoutUnlockItems(FlowTestBase):
-    options = {"levels": 8, "stages_per_level": 3, "min_pairs": 5, "max_pairs": 8,
-               "puzzle_variants": ALL_VARIANTS, "variant_unlock_items": False}
-
-    def test_no_bonus_locations(self):
-        self.assertFalse([l for l in self.multiworld.get_locations(self.player) if " Bonus" in l.name])
-
-
-class TestDefaultsNeedNoSafetyNet(unittest.TestCase):
-    """With defaults (one starting level, classic Level 1) variant items sit in checks. The one exception
-    is a world where every level after the second is a variant level: the early checks are then all taken
-    by the first unlock items, so one item may have to start in the inventory (never more than one)."""
-
-    def test_pool_holds_every_variant_item(self):
+    def test_either_value_same_world(self):
+        from Fill import distribute_items_restrictive
+        from Options import Visibility
         wt = AutoWorldRegister.world_types["APFlowFree"]
-        for san in (1, 2, 3):
-            for combine in (False,):   # Combine Variants is off by default
-                for seed in range(1, 9):
-                    mw = setup_multiworld(wt, seed=seed, options={
-                        "stage_sanity": san, "levels": 10 + seed, "stages_per_level": 2 + seed % 4,
-                        "min_pairs": 3, "max_pairs": 12, "puzzle_variants": ALL_VARIANTS,
-                        "combine_variants": combine})
-                    w = mw.worlds[1]
-                    label = (san, combine, seed)
-                    self.assertLessEqual(len(w.variant_precollected), 1, (label, w.level_variants))
-                    pool = placed_names(mw, 1) | w.variant_precollected
-                    needed = {n for names in w.level_variant_items.values() for n in names}
-                    self.assertEqual(needed - pool, set(), label)
-
-
-class TestPoolPlanner(unittest.TestCase):
-    def test_stuck_items_start_in_inventory(self):
-        # No bonus checks and one start check: that check must hold the Level 2 unlock, so no room.
-        items = {1: [], 2: ["A"], 3: ["A"]}
-        kept, rest, where = plan_variant_pool(items, 1, 1, {}, set(), ["A"], random.Random(1))
-        self.assertEqual((kept, rest, where), ([], ["A"], {}))
-
-    def test_item_sits_in_another_levels_bonus(self):
-        items = {1: [], 2: [], 3: ["A"], 4: ["B"], 5: ["B"]}
-        # Two classic levels give spare checks; B is the gate on levels 4 and 5, A on level 3.
-        kept, rest, where = plan_variant_pool(items, 2, 1, {3: 1, 4: 1, 5: 1}, set(), ["B", "A"], random.Random(1),
-                                                {1: ["Complete Level 1"], 2: ["Complete Level 2"]})
-        self.assertEqual(rest, [])
-        self.assertEqual(sorted(kept), ["A", "B"])
-        self.assertNotIn(where["A"], ("Level 3 Bonus",))
-        self.assertNotIn(where["B"], ("Level 4 Bonus", "Level 5 Bonus"))
-
-    def test_deterministic(self):
-        items = {1: [], 2: [], 3: ["A"], 4: ["B"], 5: ["B"]}
-        a = plan_variant_pool(items, 2, 1, {3: 1, 4: 1, 5: 1}, set(), ["B", "A"], random.Random(7), {1: ["Complete Level 1"], 2: ["Complete Level 2"]})
-        b = plan_variant_pool(items, 2, 1, {3: 1, 4: 1, 5: 1}, set(), ["B", "A"], random.Random(7), {1: ["Complete Level 1"], 2: ["Complete Level 2"]})
-        self.assertEqual(a, b)
+        self.assertEqual(wt.options_dataclass.type_hints["variant_unlock_items"].visibility, Visibility.none)
+        opts = {"stage_sanity": 3, "levels": 6, "stages_per_level": 4, "puzzle_variants": ALL_VARIANTS,
+                "combine_variants": True, "min_pairs": 5, "max_pairs": 9}
+        worlds = []
+        for value in (True, False, "true", 0):
+            mw = setup_multiworld(wt, seed=99, options={**opts, "variant_unlock_items": value})
+            distribute_items_restrictive(mw)
+            worlds.append(({l.name: l.item.name for l in mw.get_locations(1)}, mw.worlds[1].fill_slot_data()))
+        for w in worlds[1:]:
+            self.assertEqual(w, worlds[0])
 
 
 # Full generation (fill + beatability) with every variant on, across sanity x goal x combine.
@@ -509,7 +378,7 @@ for _san in (1, 2, 3):
                             "min_pairs": 3, "max_pairs": 12, "starting_levels": 2, "trap_percentage": 30,
                             "puzzle_variants": ALL_VARIANTS, "combine_variants": _combine},
             })
-# Tight pools: so few locations that variant items may have to start in the inventory.
+# Tight pools: one stage per level.
 for _san in (1, 2):
     _name = f"TestGenVariantsTight_s{_san}"
     globals()[_name] = type(_name, (FlowTestBase,), {
@@ -547,7 +416,7 @@ for _san in (1, 2, 3):
     _make_goal_rule_test(_san, set())
     _make_goal_rule_test(_san, {"Holes", "Hexes", "Warps"})
 
-class TestFillWithBonusChecks(unittest.TestCase):
+class TestFillWithVariants(unittest.TestCase):
     """Real fill (not just the logic checks) across sanity x starting levels x combine x seeds."""
 
     def test_fill_succeeds(self):
@@ -567,7 +436,7 @@ class TestFillWithBonusChecks(unittest.TestCase):
                             distribute_items_restrictive(mw)
                         except Exception as e:
                             w = mw.worlds[1]
-                            bad.append((san, start, combine, seed, w.level_variants, w.variant_pool_items, str(e)[:600]))
+                            bad.append((san, start, combine, seed, w.level_variants, str(e)[:600]))
         self.maxDiff = None
         self.assertEqual([b[:4] for b in bad], [], f"{len(bad)} failed")
 
@@ -610,33 +479,17 @@ class TestUniversalTrackerRebuild(unittest.TestCase):
 
         tracker = self.rebuild(slot_data, seed=999)
         self.assertEqual(tracker.level_variants, real.level_variants)
-        self.assertEqual(tracker.level_variant_items, real.level_variant_items)
-        self.assertEqual(tracker.bonus_levels, real.bonus_levels)
         self.assertEqual(tracker.options.levels.value, 8)
         self.assertEqual(tracker.options.starting_levels.value, 2)
 
+        # A variant level is in logic with its stage items alone, the same as in the real world.
         mw = tracker.multiworld
-        # Items the plan couldn't fit in the pool start in the inventory, so those levels are open from the start.
-        variant_levels = [L for L in variant_levels
-                          if not set(tracker.level_variant_items[L]) & tracker.variant_precollected]
-        self.assertTrue(variant_levels)
         for L in variant_levels:
             loc = mw.get_location(f"Level {L} Stage 1 Complete", 1)
-            opening = [tracker.create_item(f"Level {L} Stage {S}") for S in range(1, 4)]
             state = CollectionState(mw)
-            for it in opening:
-                state.collect(it, True)
-            self.assertFalse(state.can_reach(loc, "Location", 1), f"Level {L} reachable without its variant items")
-            for name in tracker.level_variant_items[L]:
-                state.collect(tracker.create_item(name), True)
-            self.assertTrue(state.can_reach(loc, "Location", 1))
-
-    def test_no_variant_items_in_slot_data(self):
-        wt = AutoWorldRegister.world_types["APFlowFree"]
-        real = setup_multiworld(wt, seed=5, options={**self.options, "variant_unlock_items": False}).worlds[1]
-        tracker = self.rebuild(real.fill_slot_data(), seed=6)
-        self.assertEqual(tracker.level_variants, real.level_variants)
-        self.assertTrue(all(not v for v in tracker.level_variant_items.values()))
+            self.assertFalse(state.can_reach(loc, "Location", 1), L)
+            state.collect(tracker.create_item(f"Level {L} Stage 1"), True)
+            self.assertTrue(state.can_reach(loc, "Location", 1), L)
 
     def test_all_classic_slot_data(self):
         wt = AutoWorldRegister.world_types["APFlowFree"]
@@ -654,9 +507,11 @@ from ..Items import MAX_BLOCK_SIZE, block_item_id, block_item_name, stage_blocks
 
 
 class TestBlockIds(FlowTestBase):
-    # Digests of every (name, id) pair that existed before the block items: items and locations.
-    PRE_BLOCK_ITEMS = ("eb3502e40142585d67bd29408d25ecd9d0b32d6da3a499b4b821b21d4c5eaa95", 5063)
-    LOCATIONS = ("952887472584eeff19b41c93a3d174c11f6a31f09bad1a1fc5a78b6129e537e8", 5200)
+    # Digests of every (name, id) pair that existed before the block items: items and locations. Taken again
+    # when the variant unlock items and bonus checks went: the same pairs as before, minus those (checked
+    # against the old tables then), so every id that is left kept its value.
+    PRE_BLOCK_ITEMS = ("6efdef10f62917bb07bae0ed3434c8ffa0573411fb86526688e84993fd589910", 5057)
+    LOCATIONS = ("4c0cc0c42fd34b72b08af5d24b529913ad9f402d869efe2d12da5b1c29f8e260", 5100)
     BLOCK_NAME = re.compile(r"Level (\d+) Stages (\d+)-(\d+)$")
 
     @staticmethod
@@ -792,35 +647,10 @@ class TestBlockVariants(FlowTestBase):
     options = {"stage_sanity": 3, "levels": 8, "stages_per_level": 7, "stage_unlock_block_size": 3,
                "min_pairs": 6, "max_pairs": 12, "puzzle_variants": ["Holes"], "starting_levels": 1}
 
-    def test_block_and_variant_items(self):
-        w = self.world
-        L = next(L for L, v in w.level_variants.items()
-                 if v and L > 1 and not set(w.level_variant_items[L]) & w.variant_precollected)
-        self.assertFalse(self.reaches(f"Level {L} Stage 5 Complete", f"Level {L} Stages 4-6"))
-        self.assertTrue(self.reaches(f"Level {L} Stage 5 Complete", f"Level {L} Stages 4-6", "Hole Boards"))
-        self.assertFalse(self.reaches(f"Level {L} Bonus", "Hole Boards"))
-        self.assertTrue(self.reaches(f"Level {L} Bonus", f"Level {L} Stage 7", "Hole Boards"))
-
-
-class TestBlockPlanner(unittest.TestCase):
-    def test_explicit_single_sizes_match_default(self):
-        items = {1: [], 2: ["A"], 3: ["B"], 4: ["A", "B"], 5: []}
-        start = {1: [f"Level 1 Stage {S} Complete" for S in range(1, 4)]}
-        args = (items, 1)
-        rest = ({2: 1, 3: 1, 4: 2}, set(), ["B", "A"])
-        name = lambda L, i: f"T{L}.{i}"  # noqa: E731
-        self.assertEqual(plan_variant_pool(*args, 3, *rest, random.Random(3), start, name),
-                         plan_variant_pool(*args, [1, 1, 1], *rest, random.Random(3), start, name))
-
-    def test_blocks_open_more(self):
-        # One stage per level is too tight for both variant items; one block of three opens more checks.
-        items = {1: [], 2: ["A"], 3: ["B"]}
-        kept1, _, _ = plan_variant_pool(items, 1, 1, {2: 1, 3: 1}, set(), ["B", "A"], random.Random(1),
-                                        {1: ["Level 1 Stage 1 Complete"]})
-        kept3, _, _ = plan_variant_pool(items, 1, [3], {2: 1, 3: 1}, set(), ["B", "A"], random.Random(1),
-                                        {1: [f"Level 1 Stage {S} Complete" for S in range(1, 4)]})
-        self.assertLessEqual(len(kept1), len(kept3))
-        self.assertEqual(sorted(kept3), ["A", "B"])
+    def test_block_alone_opens_variant_stages(self):
+        L = next(L for L, v in self.world.level_variants.items() if v and L > 1)
+        self.assertFalse(self.reaches(f"Level {L} Stage 5 Complete", f"Level {L} Stages 1-3"))
+        self.assertTrue(self.reaches(f"Level {L} Stage 5 Complete", f"Level {L} Stages 4-6"))
 
 
 # Full generation (fill + beatability) with unlock blocks, across block size x goal.
@@ -885,8 +715,7 @@ class TestUniversalTrackerBlocks(unittest.TestCase):
         for L in range(3, 9):
             loc = mw.get_location(f"Level {L} Stage 5 Complete", 1)
             state = CollectionState(mw)
-            for n in tracker.level_variant_items[L]:
-                state.collect(tracker.create_item(n), True)
+            state.collect(tracker.create_item(f"Level {L} Stages 1-3"), True)
             self.assertFalse(state.can_reach(loc, "Location", 1), L)
             state.collect(tracker.create_item(f"Level {L} Stages 4-6"), True)
             self.assertTrue(state.can_reach(loc, "Location", 1), L)
