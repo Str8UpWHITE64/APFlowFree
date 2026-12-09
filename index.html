@@ -691,7 +691,7 @@ class WSManager{
     return {
       cmd:'Connect', password:this.#password, name:this.#slot,
       version:{build:8, class:'Version', major:0, minor:6},
-      tags:[], items_handling: 0b011, uuid:'APFlowFreeWeb', game:'APFlowFree', slot_data:true
+      tags:[], items_handling: 0b111, uuid:'APFlowFreeWeb', game:'APFlowFree', slot_data:true
     };
   }
   get slot(){ return this.#slot; } // the slot we authenticated as (not whatever is in the input box now)
@@ -1362,7 +1362,7 @@ function logReceivedItems(items){
   if (!items || !items.length) return;
   const lines = items.map(it => {
     const label  = itemNameFromId(it.item);
-    return `• ${escapeHTML(label)} received from ${escapeHTML(slotDisplay(it.player))}`;
+    return `• ${escapeHTML(label)} received from ${Number(it.player) ? escapeHTML(slotDisplay(it.player)) : 'Server'}`;
   });
   for (const it of items){
     const game = (slot_map[String(it.player)] || {}).game;
